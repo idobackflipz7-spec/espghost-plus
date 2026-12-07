@@ -27,8 +27,8 @@ static int cmd_scan(int argc, char **argv)
     uint8_t ch = 0;
     if (argc > 1) ch = atoi(argv[1]);
     esp_err_t err = recon_start(ch);
-    printf(err == ESP_OK ? "scan started (ch=%u, 0=hop)\n" : "scan err %s\n", ch);
-    if (err != ESP_OK) printf("err %s\n", esp_err_to_name(err));
+    if (err == ESP_OK) printf("scan started (ch=%u, 0=hop)\n", ch);
+    else printf("scan err %s\n", esp_err_to_name(err));
     return 0;
 }
 

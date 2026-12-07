@@ -17,9 +17,9 @@ jobs:
           path: .
       - name: Merge firmware image
         run: |
-          . $IDF_PATH/export.sh
+          python3 -m pip install esptool
           cd build
-          esptool.py --chip esp32c3 merge_bin -o espghost-plus-merged.bin @flash_args
+          python3 -m esptool --chip esp32c3 merge_bin -o espghost-plus-merged.bin @flash_args
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
         with:

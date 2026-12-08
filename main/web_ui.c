@@ -2,6 +2,7 @@
 #include <stdio.h>
 #include <sys/stat.h>
 #include <dirent.h>
+#include <stdlib.h>
 #include "web_ui.h"
 #include "wifi_mgr.h"
 #include "recon.h"
@@ -104,7 +105,25 @@ static esp_err_t status_get(httpd_req_t *req) {
     char *out=cJSON_PrintUnformatted(r); httpd_resp_set_type(req,"application/json"); httpd_resp_sendstr(req,out); free(out); cJSON_Delete(r); return ESP_OK;
 }
 
-static int qget(httpd_req_t *req, const char *key, char *val, size_t vlen){ char buf[256]; if (httpd_req_get_url_query_str(req,buf,sizeof(buf))!=ESP_OK) return 0; return httpd_query_key_value(buf,key,val,vlen)==ESP_OK; }
+static void url_decode(char *dst, const char *src, size_t dst_len){
+    size_t di=0;
+    for(size_t i=0; src[i] && di+1<dst_len; i++){
+        if(src[i]=='%' && src[i+1] && src[i+2]){
+            char hex[3]={src[i+1],src[i+2],0}; char *end=NULL; long v=strtol(hex,&end,16);
+            if(end && *end==0){ dst[di++]=(char)v; i+=2; continue; }
+        }
+        if(src[i]=='+'){ dst[di++]=' '; continue; }
+        dst[di++]=src[i];
+    }
+    dst[di]=0;
+}
+static int qget(httpd_req_t *req, const char *key, char *val, size_t vlen){
+    char buf[256]; char tmp[128];
+    if (httpd_req_get_url_query_str(req,buf,sizeof(buf))!=ESP_OK) return 0;
+    if (httpd_query_key_value(buf,key,tmp,sizeof(tmp))!=ESP_OK) return 0;
+    url_decode(val, tmp, vlen);
+    return 1;
+}
 
 static esp_err_t scan_post(httpd_req_t *req){
     char v[8]="all"; qget(req,"ch",v,sizeof(v));

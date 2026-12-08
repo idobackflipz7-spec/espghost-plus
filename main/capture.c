@@ -22,6 +22,8 @@ static volatile bool s_hs_complete = false;
 static volatile uint8_t s_hs_m1 = 0, s_hs_m2 = 0, s_hs_m3 = 0, s_hs_m4 = 0;
 static volatile uint32_t s_hs_last_eapol_ms = 0;
 
+static void start_auto_stop_monitor(void);
+
 static inline uint16_t u16(const uint8_t *p){ return p[0] | ((uint16_t)p[1]<<8); }
 static inline bool is_bcast(const uint8_t *m){ return m[0]==0xff&&m[1]==0xff&&m[2]==0xff&&m[3]==0xff&&m[4]==0xff&&m[5]==0xff; }
 

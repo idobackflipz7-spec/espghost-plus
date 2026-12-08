@@ -52,12 +52,13 @@ static void recon_task(void *arg)
         if (esp_wifi_scan_start(&scan, true) == ESP_OK) {
             uint16_t n = 0;
             esp_wifi_scan_get_ap_num(&n);
-            if (n > 32) n = 32;
-            wifi_ap_record_t recs[32];
-            if (esp_wifi_scan_get_ap_records(&n, recs) == ESP_OK) {
+            if (n > 16) n = 16;
+            wifi_ap_record_t *recs = calloc(n ? n : 1, sizeof(wifi_ap_record_t));
+            if (recs && esp_wifi_scan_get_ap_records(&n, recs) == ESP_OK) {
                 for (uint16_t i = 0; i < n; i++) upsert_ap(&recs[i]);
                 ESP_LOGI(TAG, "ch=%u found=%u total=%u", scan_ch, n, (unsigned)s_count);
             }
+            free(recs);
         }
         if (!s_fixed_ch) { ch++; if (ch > 13) ch = 1; }
         vTaskDelay(pdMS_TO_TICKS(200));

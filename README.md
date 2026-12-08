@@ -27,8 +27,17 @@ idf.py -p /dev/ttyACM0 flash monitor
 - `scan [ch|0=hop]` / `scan_stop`
 - `targets` (list) / `select <id|bssid>`
 - `sniff <ch|target> [mgmt|data|eapol|all] [pcap|nopcap]` / `sniff_stop`
-- `capture <target|bssid> [ch]` / `capture_stop`
+- `capture <target|bssid> [ch]` / `capture_stop` (saves to SPIFFS; limited)
+- `capture_serial <target|bssid> <ch|-> <max_pkts> <max_sec>` (streams raw PCAP to serial; no SPIFFS)
 - `active <deauth|disassoc|beacon|probe> <target|ch> [bssid] [dur]` / `active_stop`
+
+## Serial PCAP streaming (no storage needed)
+Use a PC serial capture while ESP32 captures on-channel:
+```bash
+pip install pyserial
+python3 tools/pcap_serial_capture.py --port /dev/ttyACM0 --bssid AA:BB:CC:DD:EE:FF --channel 6 --out capture.pcap --seconds 30 --packets 500
+```
+Then open `capture.pcap` in Wireshark/hcxpcapngtool.
 
 Example:
 ```text

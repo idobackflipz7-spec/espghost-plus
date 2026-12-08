@@ -6,6 +6,7 @@
 #include "sniffer.h"
 #include "capture.h"
 #include "active.h"
+#include "serial_stream.h"
 #include "esp_console.h"
 #include "esp_system.h"
 
@@ -139,6 +140,26 @@ static int cmd_capture(int argc, char **argv)
     return 0;
 }
 
+static int cmd_capture_serial(int argc, char **argv)
+{
+    // capture_serial <target|bssid> <channel|-> <max_packets> <max_seconds>
+    // Streams raw PCAP to stdout (binary). Stop with reset or by limits.
+    if (argc < 5) { printf("usage: capture_serial <target|bssid> <ch|-> <max_packets> <max_seconds>\n"); return 1; }
+    uint8_t bssid[6]; uint8_t ch=0;
+    if (strcmp(argv[1],"target")==0) {
+        if(!get_target(bssid,&ch)){ printf("no target selected\n"); return 1; }
+        if (strcmp(argv[2],"-")!=0) ch = atoi(argv[2]);
+    } else {
+        if (!str_to_bssid(argv[1], bssid)) { printf("bad bssid\n"); return 1; }
+        ch = atoi(argv[2]);
+    }
+    int max_packets = atoi(argv[3]);
+    int max_seconds = atoi(argv[4]);
+    // No printf before stream: stream writes binary pcap header first.
+    esp_err_t err = serial_stream_capture(bssid, ch, max_packets, max_seconds);
+    return err==ESP_OK ? 0 : 1;
+}
+
 static int cmd_capture_stop(int argc, char **argv){ (void)argc;(void)argv; capture_stop(); printf("capture stopped\n"); return 0; }
 
 static int cmd_active(int argc, char **argv)
@@ -198,6 +219,7 @@ esp_err_t serial_cli_start(void)
     register_cmd("sniff", "sniff <ch|target> [mgmt|data|eapol|all] [pcap|nopcap]", cmd_sniff);
     register_cmd("sniff_stop", "Stop sniffer", cmd_sniff_stop);
     register_cmd("capture", "capture <target|bssid> [ch]", cmd_capture);
+    register_cmd("capture_serial", "capture_serial <target|bssid> <ch|-> <max_pkts> <max_sec> (binary pcap to stdout)", cmd_capture_serial);
     register_cmd("capture_stop", "Stop capture", cmd_capture_stop);
     register_cmd("active", "active <deauth|disassoc|beacon|probe> <target|ch> [bssid] [dur]", cmd_active);
     register_cmd("active_stop", "Stop active", cmd_active_stop);

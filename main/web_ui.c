@@ -48,16 +48,16 @@ static const char *INDEX_HTML =
 "tb.innerHTML=aps.map((a,i)=>`<tr class='${sel&&sel.bssid===a.bssid?\"sel\":\"\"}' onclick='pick(${i})'><td>${esc(a.ssid||'(hidden)')}</td><td>${a.bssid}</td><td>${a.ch}</td><td>${a.rssi}</td><td>${a.seen||1}</td></tr>`).join('');"
 "document.getElementById('tsel').textContent=sel?`${sel.ssid||'(hidden)'} ${sel.bssid} (ch ${sel.ch})`:'none';}"
 "function pick(i){sel=aps[i]; renderAps();}"
-"async function refresh(){try{const s=JSON.parse(await (await fetch('/api/status')).text());"
+"async function refresh(){try{const s=JSON.parse(await (await fetch('/api/status',{cache:'no-store'})).text());"
 "document.getElementById('status').textContent=`mode=${s.mode} ch=${s.channel} scan=${s.scanning} sniff=${s.sniffing} cap=${s.capturing} active=${s.active} target=${s.target} eapol=${s.eapol} pmkid=${s.pmkid} pkts=${s.pcap_packets}`;"
-"const r=JSON.parse(await (await fetch('/api/scan_results')).text()); aps=r; if(sel){const m=aps.find(a=>a.bssid===sel.bssid); if(m) sel=m;} renderAps(); }catch(e){document.getElementById('out').textContent='refresh err '+e;}}"
+"const r=JSON.parse(await (await fetch('/api/scan_results',{cache:'no-store'})).text()); aps=r; if(sel){const m=aps.find(a=>a.bssid===sel.bssid); if(m) sel=m;} renderAps(); }catch(e){document.getElementById('out').textContent='refresh err '+e;}}"
 "function needSel(){if(!sel){alert('Select a target AP first'); return false;} return true;}"
 "async function doSniff(){if(!needSel())return; await api(`/api/sniff?ch=${sel.ch}&filter=${v('f')}&pcap=1`,'POST'); refresh();}"
 "async function doCapture(){if(!needSel())return; await api(`/api/capture?bssid=${encodeURIComponent(sel.bssid)}&ch=${sel.ch}`,'POST'); refresh();}"
 "async function doActive(){if(!needSel())return; if(!confirm(`Only use on networks you own/have permission to test.\\nTarget: ${sel.ssid} ${sel.bssid} ch ${sel.ch}`)) return;"
 "await api(`/api/active?mode=${v('am')}&ch=${sel.ch}&bssid=${encodeURIComponent(sel.bssid)}&dur=${v('dur')}`,'POST'); refresh();}"
 "async function loadFiles(){try{const j=JSON.parse(await (await fetch('/api/files')).text()); document.getElementById('files').innerHTML=j.files.length?j.files.map(f=>`<div><a href='/api/download?name=${encodeURIComponent(f)}'>${f}</a></div>`).join(''):'<div class=muted>none</div>';}catch(e){document.getElementById('files').textContent='err';}}"
-"refresh(); loadFiles(); setInterval(refresh,4000);"
+"refresh(); loadFiles(); let poll=setInterval(refresh,5000); window.onbeforeunload=()=>clearInterval(poll);"
 "</script></body></html>";
 
 static esp_err_t root_get(httpd_req_t *req) {
@@ -82,23 +82,28 @@ static int qget(httpd_req_t *req, const char *key, char *val, size_t vlen){ char
 static esp_err_t scan_post(httpd_req_t *req){ char v[8]="0"; qget(req,"ch",v,sizeof(v)); recon_start(atoi(v)); return httpd_resp_sendstr(req,"ok"); }
 static esp_err_t scan_stop_post(httpd_req_t *req){ recon_stop(); return httpd_resp_sendstr(req,"ok"); }
 static esp_err_t scan_results_get(httpd_req_t *req){
-    ap_info_t list[MAX_AP_RESULTS]; size_t n=recon_get_results(list,MAX_AP_RESULTS);
+    ap_info_t *list = calloc(MAX_AP_RESULTS, sizeof(ap_info_t));
+    if (!list) return httpd_resp_send_err(req,500,"oom");
+    size_t n=recon_get_results(list,MAX_AP_RESULTS);
     cJSON *arr=cJSON_CreateArray();
     for(size_t i=0;i<n;i++){ char b[18]; bssid_to_str(list[i].bssid,b,sizeof(b)); cJSON *o=cJSON_CreateObject(); cJSON_AddStringToObject(o,"bssid",b); cJSON_AddStringToObject(o,"ssid",list[i].ssid); cJSON_AddNumberToObject(o,"ch",list[i].channel); cJSON_AddNumberToObject(o,"rssi",list[i].rssi); cJSON_AddNumberToObject(o,"auth",list[i].auth); cJSON_AddNumberToObject(o,"seen",list[i].seen); cJSON_AddItemToArray(arr,o);} 
+    free(list);
     char *out=cJSON_PrintUnformatted(arr); httpd_resp_set_type(req,"application/json"); httpd_resp_sendstr(req,out); free(out); cJSON_Delete(arr); return ESP_OK;
 }
 
 static esp_err_t select_post(httpd_req_t *req){
     char bssid[24]=""; qget(req,"bssid",bssid,sizeof(bssid));
     uint8_t b[6]; if(!str_to_bssid(bssid,b)) return httpd_resp_send_err(req,400,"bad bssid");
-    ap_info_t list[MAX_AP_RESULTS]; size_t n=recon_get_results(list,MAX_AP_RESULTS);
+    ap_info_t *list = calloc(MAX_AP_RESULTS, sizeof(ap_info_t));
+    if (!list) return httpd_resp_send_err(req,500,"oom");
+    size_t n=recon_get_results(list,MAX_AP_RESULTS);
     for(size_t i=0;i<n;i++){
         if(memcmp(list[i].bssid,b,6)==0){
             app_state_t *s=app_state_get(); memcpy(s->target_bssid,b,6); s->has_target=true; s->channel=list[i].channel;
-            return httpd_resp_sendstr(req,"ok");
+            free(list); return httpd_resp_sendstr(req,"ok");
         }
     }
-    // allow selecting unknown target manually
+    free(list);
     app_state_t *s=app_state_get(); memcpy(s->target_bssid,b,6); s->has_target=true; return httpd_resp_sendstr(req,"ok");
 }
 
@@ -167,6 +172,8 @@ esp_err_t web_ui_start(void)
 {
     httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
     cfg.uri_match_fn = httpd_uri_match_wildcard;
+    cfg.stack_size = 8192;
+    cfg.lru_purge_enable = true;
     ESP_ERROR_CHECK(httpd_start(&s_server, &cfg));
     for (size_t i=0;i<sizeof(routes)/sizeof(routes[0]);i++) httpd_register_uri_handler(s_server, &routes[i]);
     ESP_LOGI(TAG, "web ui on http://192.168.4.1/ (AP: espghost-plus)");

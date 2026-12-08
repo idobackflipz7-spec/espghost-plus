@@ -40,6 +40,8 @@ esp_err_t wifi_mgr_set_channel(uint8_t ch)
     esp_err_t err = esp_wifi_set_channel(ch, WIFI_SECOND_CHAN_NONE);
     if (err != ESP_OK) {
         ESP_LOGW(TAG, "set_channel %u failed: %s", ch, esp_err_to_name(err));
+    } else {
+        ESP_LOGI(TAG, "channel set to %u (APSTA may disconnect web clients if AP channel changes)", ch);
     }
     return err;
 }
@@ -49,9 +51,12 @@ esp_err_t wifi_mgr_start_promisc(wifi_promiscuous_cb_t cb)
     if (s_promisc) wifi_mgr_stop_promisc();
     wifi_promiscuous_filter_t filter = {0};
     filter.filter_mask = WIFI_PROMIS_FILTER_MASK_MGMT | WIFI_PROMIS_FILTER_MASK_DATA | WIFI_PROMIS_FILTER_MASK_CTRL;
-    ESP_ERROR_CHECK(esp_wifi_set_promiscuous_filter(&filter));
-    ESP_ERROR_CHECK(esp_wifi_set_promiscuous_rx_cb(cb));
-    ESP_ERROR_CHECK(esp_wifi_set_promiscuous(true));
+    esp_err_t err = esp_wifi_set_promiscuous_filter(&filter);
+    if (err != ESP_OK) { ESP_LOGE(TAG, "set_promiscuous_filter: %s", esp_err_to_name(err)); return err; }
+    err = esp_wifi_set_promiscuous_rx_cb(cb);
+    if (err != ESP_OK) { ESP_LOGE(TAG, "set_promiscuous_rx_cb: %s", esp_err_to_name(err)); return err; }
+    err = esp_wifi_set_promiscuous(true);
+    if (err != ESP_OK) { ESP_LOGE(TAG, "set_promiscuous: %s", esp_err_to_name(err)); return err; }
     s_promisc = true;
     return ESP_OK;
 }

@@ -74,13 +74,18 @@ static void capture_cb(void *buf, wifi_promiscuous_pkt_type_t type)
 
 esp_err_t capture_start(const uint8_t bssid[6], uint8_t channel, bool write_pcap)
 {
+    if (s_run) capture_stop();
     s_run = false;
     if (bssid) { memcpy(s_bssid, bssid, 6); s_has_bssid = true; memcpy(app_state_get()->target_bssid, bssid, 6); app_state_get()->has_target = true; }
     else { s_has_bssid = false; app_state_get()->has_target = false; }
     if (write_pcap) {
         char path[64];
         snprintf(path, sizeof(path), CAPTURE_DIR "/eapol_%u.pcap", (unsigned)esp_log_timestamp());
-        ESP_ERROR_CHECK(pcap_open(path));
+        esp_err_t perr = pcap_open(path);
+        if (perr != ESP_OK) {
+            app_log("capture: pcap open failed (%s) - run Clear PCAPs or free space", esp_err_to_name(perr));
+            return perr;
+        }
         strncpy(app_state_get()->pcap_file, path, sizeof(app_state_get()->pcap_file)-1);
         app_state_get()->pcap_packets = 0;
         app_log("capture: pcap %s", path);
@@ -94,7 +99,13 @@ esp_err_t capture_start(const uint8_t bssid[6], uint8_t channel, bool write_pcap
     char bs[18]="-"; if(s_has_bssid) bssid_to_str(s_bssid,bs,sizeof(bs));
     app_log("capture: started ch=%u target=%s (waiting for EAPOL/handshake)", channel, bs);
     ESP_LOGI(TAG, "capture start ch=%u target=%d", channel, s_has_bssid);
-    return wifi_mgr_start_promisc(capture_cb);
+    esp_err_t err = wifi_mgr_start_promisc(capture_cb);
+    if (err != ESP_OK) {
+        app_log("capture: promisc start failed: %s", esp_err_to_name(err));
+        capture_stop();
+        return err;
+    }
+    return ESP_OK;
 }
 
 esp_err_t capture_stop(void)
@@ -104,6 +115,7 @@ esp_err_t capture_stop(void)
     pcap_close();
     app_state_get()->capturing = false;
     if (app_state_get()->mode == MODE_CAPTURE) app_state_get()->mode = MODE_IDLE;
+    app_log("capture: stopped eapol=%u pmkid=%u pkts=%u", (unsigned)app_state_get()->eapol_count, (unsigned)app_state_get()->pmkid_count, (unsigned)app_state_get()->pcap_packets);
     ESP_LOGI(TAG, "capture stopped eapol=%u pmkid=%u", (unsigned)app_state_get()->eapol_count, (unsigned)app_state_get()->pmkid_count);
     return ESP_OK;
 }

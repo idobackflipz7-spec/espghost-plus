@@ -3,6 +3,7 @@
 #include "wifi_mgr.h"
 #include "pcap.h"
 #include "esp_wifi.h"
+#include "app_log.h"
 
 static const char *TAG = "sniffer";
 static sniff_filter_t s_filter = SNIFF_ALL;
@@ -56,20 +57,33 @@ static void sniffer_cb(void *buf, wifi_promiscuous_pkt_type_t type)
 
 esp_err_t sniffer_start(uint8_t channel, sniff_filter_t filter, bool write_pcap)
 {
+    if (s_run) sniffer_stop();
     s_filter = filter;
     if (write_pcap) {
         char path[64];
         snprintf(path, sizeof(path), CAPTURE_DIR "/sniff_%u.pcap", (unsigned)esp_log_timestamp());
-        ESP_ERROR_CHECK(pcap_open(path));
+        esp_err_t perr = pcap_open(path);
+        if (perr != ESP_OK) {
+            app_log("sniff: pcap open failed (%s) - clear old PCAPs", esp_err_to_name(perr));
+            return perr;
+        }
         strncpy(app_state_get()->pcap_file, path, sizeof(app_state_get()->pcap_file)-1);
         app_state_get()->pcap_packets = 0;
+        app_log("sniff: pcap %s", path);
     }
     wifi_mgr_set_channel(channel);
     s_run = true;
     app_state_get()->sniffing = true;
     app_state_get()->mode = MODE_SNIFFER;
+    app_log("sniff: started ch=%u filter=%u pcap=%d", channel, (unsigned)filter, write_pcap);
     ESP_LOGI(TAG, "sniffer start ch=%u filter=%u pcap=%d", channel, (unsigned)filter, write_pcap);
-    return wifi_mgr_start_promisc(sniffer_cb);
+    esp_err_t err = wifi_mgr_start_promisc(sniffer_cb);
+    if (err != ESP_OK) {
+        app_log("sniff: promisc start failed: %s", esp_err_to_name(err));
+        sniffer_stop();
+        return err;
+    }
+    return ESP_OK;
 }
 
 esp_err_t sniffer_stop(void)
@@ -79,6 +93,7 @@ esp_err_t sniffer_stop(void)
     pcap_close();
     app_state_get()->sniffing = false;
     if (app_state_get()->mode == MODE_SNIFFER) app_state_get()->mode = MODE_IDLE;
+    app_log("sniff: stopped pkts=%u file=%s", (unsigned)app_state_get()->pcap_packets, app_state_get()->pcap_file);
     ESP_LOGI(TAG, "sniffer stopped, packets=%u", (unsigned)app_state_get()->pcap_packets);
     return ESP_OK;
 }

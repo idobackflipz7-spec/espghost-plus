@@ -14,6 +14,7 @@
 #include "esp_netif.h"
 #include "cJSON.h"
 #include "app_log.h"
+#include "storage.h"
 
 static const char *TAG = "web";
 static httpd_handle_t s_server;
@@ -28,7 +29,7 @@ static const char *INDEX_HTML =
 "table{width:100%;border-collapse:collapse} th,td{padding:6px;border-bottom:1px solid #333;text-align:left;font-size:13px}"
 "tr:hover{background:#1f1f1f;cursor:pointer} tr.sel{background:#243b2a} .muted{color:#aaa}.ok{color:#7fd37f}.err{color:#ff8080}"
 "</style></head><body>"
-"<h2>espghost-plus <span class='muted' style='font-size:12px'>v0.2.1</span></h2><p class='muted'>For authorized security testing only. Connect to AP <b>espghost-plus</b> and use this page.</p>"
+"<h2>espghost-plus <span class='muted' style='font-size:12px'>v0.2.2</span></h2><p class='muted'>For authorized security testing only. Connect to AP <b>espghost-plus</b> and use this page.</p>"
 "<div class='row'><b>Status</b> <span id='status' class='muted'>loading...</span><br>"
 "<button onclick='refresh()'>Refresh</button>"
 "<button onclick=\"act('/api/scan?ch=0','POST','Scan all channels started')\">Scan all (one-shot)</button>"
@@ -46,7 +47,7 @@ static const char *INDEX_HTML =
 "Dur(s) <input id='dur' value='10' size=4>"
 "<button onclick='doActive()'>Start active</button>"
 "<button onclick=\"act('/api/active_stop','POST','Active stop requested')\">Stop active</button></div>"
-"<div class='row'><b>PCAP files</b> <button onclick='loadFiles()'>Refresh files</button><div id='files' class='muted'></div></div>"
+"<div class='row'><b>PCAP files / storage</b> <button onclick='loadFiles()'>Refresh files</button> <button onclick=\"act('/api/storage/clear','POST','Clear PCAPs requested')\">Clear PCAPs</button> <span id='storage' class='muted'></span><div id='files' class='muted'></div></div>"
 "<div class='row'><b>Activity log</b> <button onclick='loadLog()'>Refresh log</button>"
 "<pre id='log' class='muted'>loading...</pre></div>"
 "<pre id='out'>ready</pre>"
@@ -69,7 +70,7 @@ static const char *INDEX_HTML =
 "async function doCapture(){if(!needSel())return; const ch=sel.ch||1; await act(`/api/capture?bssid=${encodeURIComponent(sel.bssid)}&ch=${ch}`,'POST',`Capture start on ${sel.ssid||sel.bssid} (${sel.bssid}) ch ${ch}`);}"
 "async function doActive(){if(!needSel())return; const mode=v('am'); if(!confirm(`Only use on networks you own/have permission to test.\\n\\nMode: ${mode}\\nTarget: ${sel.ssid||'(hidden)'} ${sel.bssid} ch ${sel.ch}\\nDuration: ${v('dur')}s`)) return;"
 "await act(`/api/active?mode=${mode}&ch=${sel.ch}&bssid=${encodeURIComponent(sel.bssid)}&dur=${v('dur')}`,'POST',`Active ${mode} started on ${sel.ssid||sel.bssid}`);}"
-"async function loadFiles(){try{const j=JSON.parse(await api('/api/files')); document.getElementById('files').innerHTML=j.files.length?j.files.map(f=>`<div><a href='/api/download?name=${encodeURIComponent(f)}'>${f}</a></div>`).join(''):'<div class=muted>none</div>';}catch(e){document.getElementById('files').textContent='err '+e;}}"
+"async function loadFiles(){try{const j=JSON.parse(await api('/api/files')); document.getElementById('files').innerHTML=j.files.length?j.files.map(f=>`<div><a href='/api/download?name=${encodeURIComponent(f)}'>${f}</a></div>`).join(''):'<div class=muted>none</div>'; const st=JSON.parse(await api('/api/storage')); document.getElementById('storage').textContent=`storage used ${st.used}/${st.total} free ${st.free}`;}catch(e){document.getElementById('files').textContent='err '+e;}}"
 "async function loadLog(){try{document.getElementById('log').textContent=await api('/api/log')||'(no log)';}catch(e){document.getElementById('log').textContent='log err '+e;}}"
 "refresh(); loadFiles(); loadLog(); let poll=setInterval(()=>{refresh(); loadLog();},5000); window.onbeforeunload=()=>clearInterval(poll);"
 "</script></body></html>";
@@ -220,6 +221,22 @@ static esp_err_t log_get(httpd_req_t *req){
     return ESP_OK;
 }
 
+static esp_err_t storage_get(httpd_req_t *req){
+    size_t total=0,used=0; storage_info(&total,&used);
+    cJSON *o=cJSON_CreateObject();
+    cJSON_AddNumberToObject(o,"total",total); cJSON_AddNumberToObject(o,"used",used); cJSON_AddNumberToObject(o,"free", total>used?total-used:0);
+    char *out=cJSON_PrintUnformatted(o); httpd_resp_set_type(req,"application/json"); httpd_resp_sendstr(req,out); free(out); cJSON_Delete(o); return ESP_OK;
+}
+
+static esp_err_t storage_clear_post(httpd_req_t *req){
+    app_log("web: clear pcaps requested");
+    // stop active capture/sniff to release file handles
+    sniffer_stop();
+    capture_stop();
+    storage_clear_pcaps();
+    return httpd_resp_sendstr(req,"ok");
+}
+
 static esp_err_t files_get(httpd_req_t *req){
     cJSON *o=cJSON_CreateObject(); cJSON *arr=cJSON_CreateArray();
     DIR *d = opendir(CAPTURE_DIR);
@@ -270,6 +287,9 @@ static httpd_uri_t routes[] = {
     { .uri="/api/active_stop", .method=HTTP_POST, .handler=active_stop_post },
     { .uri="/api/active_stop", .method=HTTP_GET, .handler=active_stop_post },
     { .uri="/api/log", .method=HTTP_GET, .handler=log_get },
+    { .uri="/api/storage", .method=HTTP_GET, .handler=storage_get },
+    { .uri="/api/storage/clear", .method=HTTP_POST, .handler=storage_clear_post },
+    { .uri="/api/storage/clear", .method=HTTP_GET, .handler=storage_clear_post },
     { .uri="/api/files", .method=HTTP_GET, .handler=files_get },
     { .uri="/api/download", .method=HTTP_GET, .handler=download_get },
 };

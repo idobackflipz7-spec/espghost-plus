@@ -114,6 +114,15 @@ esp_err_t recon_stop(void)
     return ESP_OK;
 }
 
+void recon_clear(void)
+{
+    if (!s_lock) return;
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    s_count = 0;
+    memset(s_results, 0, sizeof(s_results));
+    xSemaphoreGive(s_lock);
+}
+
 size_t recon_get_results(ap_info_t *out, size_t max)
 {
     if (!s_lock) return 0;

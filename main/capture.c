@@ -72,28 +72,32 @@ static void capture_cb(void *buf, wifi_promiscuous_pkt_type_t type)
     if (maybe_eapol) parse_eapol(p, len);
 }
 
-static esp_err_t capture_start_internal(const uint8_t bssid[6], uint8_t channel, bool write_pcap, bool serial)
+static esp_err_t capture_start_internal(const uint8_t bssid[6], uint8_t channel, pcap_sink_t sink, int fd)
 {
     if (s_run) capture_stop();
     s_run = false;
     if (bssid) { memcpy(s_bssid, bssid, 6); s_has_bssid = true; memcpy(app_state_get()->target_bssid, bssid, 6); app_state_get()->has_target = true; }
     else { s_has_bssid = false; app_state_get()->has_target = false; }
-    if (serial) {
-        esp_err_t perr = pcap_open_serial();
-        if (perr != ESP_OK) return perr;
-        strncpy(app_state_get()->pcap_file, "(serial)", sizeof(app_state_get()->pcap_file)-1);
-        app_state_get()->pcap_packets = 0;
-    } else if (write_pcap) {
-        char path[64];
-        snprintf(path, sizeof(path), CAPTURE_DIR "/eapol_%u.pcap", (unsigned)esp_log_timestamp());
-        esp_err_t perr = pcap_open_file(path);
+
+    if (sink != PCAP_SINK_NONE) {
+        esp_err_t perr;
+        if (sink == PCAP_SINK_SERIAL) {
+            perr = pcap_open_serial();
+            if (perr == ESP_OK) strncpy(app_state_get()->pcap_file, "(serial)", sizeof(app_state_get()->pcap_file)-1);
+        } else if (sink == PCAP_SINK_SOCKET) {
+            perr = pcap_open_socket(fd);
+            if (perr == ESP_OK) strncpy(app_state_get()->pcap_file, "(tcp)", sizeof(app_state_get()->pcap_file)-1);
+        } else {
+            char path[64];
+            snprintf(path, sizeof(path), CAPTURE_DIR "/eapol_%u.pcap", (unsigned)esp_log_timestamp());
+            perr = pcap_open_file(path);
+            if (perr == ESP_OK) strncpy(app_state_get()->pcap_file, path, sizeof(app_state_get()->pcap_file)-1);
+        }
         if (perr != ESP_OK) {
-            app_log("capture: pcap open failed (%s) - use serial mode or Clear PCAPs", esp_err_to_name(perr));
+            if (sink != PCAP_SINK_SERIAL) app_log("capture: pcap open failed (%s)", esp_err_to_name(perr));
             return perr;
         }
-        strncpy(app_state_get()->pcap_file, path, sizeof(app_state_get()->pcap_file)-1);
         app_state_get()->pcap_packets = 0;
-        app_log("capture: pcap %s", path);
     } else {
         app_state_get()->pcap_file[0] = 0;
         app_state_get()->pcap_packets = 0;
@@ -104,14 +108,15 @@ static esp_err_t capture_start_internal(const uint8_t bssid[6], uint8_t channel,
     s_run = true;
     app_state_get()->capturing = true;
     app_state_get()->mode = MODE_CAPTURE;
+    bool quiet = (sink == PCAP_SINK_SERIAL);
     char bs[18]="-"; if(s_has_bssid) bssid_to_str(s_bssid,bs,sizeof(bs));
-    if (!serial) {
+    if (!quiet) {
         app_log("capture: started ch=%u target=%s (waiting for EAPOL/handshake)", channel, bs);
         ESP_LOGI(TAG, "capture start ch=%u target=%d", channel, s_has_bssid);
     }
     esp_err_t err = wifi_mgr_start_promisc(capture_cb);
     if (err != ESP_OK) {
-        if (!serial) app_log("capture: promisc start failed: %s", esp_err_to_name(err));
+        if (!quiet) app_log("capture: promisc start failed: %s", esp_err_to_name(err));
         capture_stop();
         return err;
     }
@@ -120,12 +125,17 @@ static esp_err_t capture_start_internal(const uint8_t bssid[6], uint8_t channel,
 
 esp_err_t capture_start(const uint8_t bssid[6], uint8_t channel, bool write_pcap)
 {
-    return capture_start_internal(bssid, channel, write_pcap, false);
+    return capture_start_internal(bssid, channel, write_pcap ? PCAP_SINK_FILE : PCAP_SINK_NONE, -1);
 }
 
 esp_err_t capture_start_serial(const uint8_t bssid[6], uint8_t channel)
 {
-    return capture_start_internal(bssid, channel, true, true);
+    return capture_start_internal(bssid, channel, PCAP_SINK_SERIAL, -1);
+}
+
+esp_err_t capture_start_socket(int fd, const uint8_t bssid[6], uint8_t channel)
+{
+    return capture_start_internal(bssid, channel, PCAP_SINK_SOCKET, fd);
 }
 
 esp_err_t capture_stop(void)
@@ -136,12 +146,13 @@ esp_err_t capture_stop(void)
     uint32_t pkts = app_state_get()->pcap_packets;
     uint32_t eap = app_state_get()->eapol_count;
     uint32_t pmk = app_state_get()->pmkid_count;
+    uint32_t drops = pcap_dropped();
     pcap_close();
     app_state_get()->capturing = false;
     if (app_state_get()->mode == MODE_CAPTURE) app_state_get()->mode = MODE_IDLE;
     if (!was_serial) {
-        app_log("capture: stopped eapol=%u pmkid=%u pkts=%u", (unsigned)eap, (unsigned)pmk, (unsigned)pkts);
-        ESP_LOGI(TAG, "capture stopped eapol=%u pmkid=%u", (unsigned)eap, (unsigned)pmk);
+        app_log("capture: stopped eapol=%u pmkid=%u pkts=%u drops=%u", (unsigned)eap, (unsigned)pmk, (unsigned)pkts, (unsigned)drops);
+        ESP_LOGI(TAG, "capture stopped eapol=%u pmkid=%u drops=%u", (unsigned)eap, (unsigned)pmk, (unsigned)drops);
     }
     return ESP_OK;
 }

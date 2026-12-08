@@ -47,19 +47,18 @@ static void sniffer_cb(void *buf, wifi_promiscuous_pkt_type_t type)
 
     // light logging for interesting frames
     if (eapol) ESP_LOGI(TAG, "EAPOL len=%u rssi=%d ch=%d", len, pkt->rx_ctrl.rssi, pkt->rx_ctrl.channel);
-    else if (mgmt) {
-        uint8_t st = frame_subtype(fc);
-        if (st == 8 || st == 4 || st == 5) { // beacon/probe req/probe resp
-            // skip noisy per-frame log; counted via pcap
-        }
-    }
 }
 
-esp_err_t sniffer_start(uint8_t channel, sniff_filter_t filter, bool write_pcap)
+static esp_err_t sniffer_start_internal(uint8_t channel, sniff_filter_t filter, pcap_sink_t sink, int fd)
 {
     if (s_run) sniffer_stop();
     s_filter = filter;
-    if (write_pcap) {
+    if (sink == PCAP_SINK_SOCKET) {
+        esp_err_t perr = pcap_open_socket(fd);
+        if (perr != ESP_OK) { app_log("sniff: pcap socket open failed (%s)", esp_err_to_name(perr)); return perr; }
+        strncpy(app_state_get()->pcap_file, "(tcp)", sizeof(app_state_get()->pcap_file)-1);
+        app_state_get()->pcap_packets = 0;
+    } else if (sink == PCAP_SINK_FILE) {
         char path[64];
         snprintf(path, sizeof(path), CAPTURE_DIR "/sniff_%u.pcap", (unsigned)esp_log_timestamp());
         esp_err_t perr = pcap_open(path);
@@ -75,8 +74,8 @@ esp_err_t sniffer_start(uint8_t channel, sniff_filter_t filter, bool write_pcap)
     s_run = true;
     app_state_get()->sniffing = true;
     app_state_get()->mode = MODE_SNIFFER;
-    app_log("sniff: started ch=%u filter=%u pcap=%d", channel, (unsigned)filter, write_pcap);
-    ESP_LOGI(TAG, "sniffer start ch=%u filter=%u pcap=%d", channel, (unsigned)filter, write_pcap);
+    app_log("sniff: started ch=%u filter=%u sink=%d", channel, (unsigned)filter, (int)sink);
+    ESP_LOGI(TAG, "sniffer start ch=%u filter=%u sink=%d", channel, (unsigned)filter, (int)sink);
     esp_err_t err = wifi_mgr_start_promisc(sniffer_cb);
     if (err != ESP_OK) {
         app_log("sniff: promisc start failed: %s", esp_err_to_name(err));
@@ -86,14 +85,26 @@ esp_err_t sniffer_start(uint8_t channel, sniff_filter_t filter, bool write_pcap)
     return ESP_OK;
 }
 
+esp_err_t sniffer_start(uint8_t channel, sniff_filter_t filter, bool write_pcap)
+{
+    return sniffer_start_internal(channel, filter, write_pcap ? PCAP_SINK_FILE : PCAP_SINK_NONE, -1);
+}
+
+esp_err_t sniffer_start_socket(int fd, uint8_t channel, sniff_filter_t filter)
+{
+    return sniffer_start_internal(channel, filter, PCAP_SINK_SOCKET, fd);
+}
+
 esp_err_t sniffer_stop(void)
 {
     s_run = false;
     wifi_mgr_stop_promisc();
+    uint32_t pkts = app_state_get()->pcap_packets;
+    uint32_t drops = pcap_dropped();
     pcap_close();
     app_state_get()->sniffing = false;
     if (app_state_get()->mode == MODE_SNIFFER) app_state_get()->mode = MODE_IDLE;
-    app_log("sniff: stopped pkts=%u file=%s", (unsigned)app_state_get()->pcap_packets, app_state_get()->pcap_file);
-    ESP_LOGI(TAG, "sniffer stopped, packets=%u", (unsigned)app_state_get()->pcap_packets);
+    app_log("sniff: stopped pkts=%u drops=%u file=%s", (unsigned)pkts, (unsigned)drops, app_state_get()->pcap_file);
+    ESP_LOGI(TAG, "sniffer stopped, packets=%u drops=%u", (unsigned)pkts, (unsigned)drops);
     return ESP_OK;
 }

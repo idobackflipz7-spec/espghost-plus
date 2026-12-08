@@ -15,6 +15,7 @@
 #include "cJSON.h"
 #include "app_log.h"
 #include "storage.h"
+#include "pcap.h"
 
 static const char *TAG = "web";
 static httpd_handle_t s_server;
@@ -29,7 +30,7 @@ static const char *INDEX_HTML =
 "table{width:100%;border-collapse:collapse} th,td{padding:6px;border-bottom:1px solid #333;text-align:left;font-size:13px}"
 "tr:hover{background:#1f1f1f;cursor:pointer} tr.sel{background:#243b2a} .muted{color:#aaa}.ok{color:#7fd37f}.err{color:#ff8080}"
 "</style></head><body>"
-"<h2>espghost-plus <span class='muted' style='font-size:12px'>v0.3.0</span></h2><p class='muted'>For authorized security testing only. Connect to AP <b>espghost-plus</b> and use this page.</p>"
+"<h2>espghost-plus <span class='muted' style='font-size:12px'>v0.4.0</span></h2><p class='muted'>For authorized security testing only. Connect to AP <b>espghost-plus</b> and use this page. For large captures use TCP streaming on port 19000 / serial streaming (no flash).</p>"
 "<div class='row'><b>Status</b> <span id='status' class='muted'>loading...</span><br>"
 "<button onclick='refresh()'>Refresh</button>"
 "<button onclick=\"act('/api/scan?ch=0','POST','Scan all channels started')\">Scan all (one-shot)</button>"
@@ -63,7 +64,7 @@ static const char *INDEX_HTML =
 "document.getElementById('tsel').textContent=sel?`${sel.ssid||'(hidden)'} ${sel.bssid} (ch ${sel.ch})`:'none';}"
 "async function pick(i){sel=aps[i]; renderAps(); try{await api(`/api/select?bssid=${encodeURIComponent(sel.bssid)}`,'POST'); ui('Selected target: '+(sel.ssid||'(hidden)')+' '+sel.bssid+' ch '+sel.ch,'ok'); loadLog();}catch(e){ui('Select failed: '+e,'err');}}"
 "async function refresh(){try{const s=JSON.parse(await api('/api/status'));"
-"document.getElementById('status').textContent=`mode=${s.mode} ch=${s.channel} scan=${s.scanning} sniff=${s.sniffing} cap=${s.capturing} active=${s.active} target=${s.target} eapol=${s.eapol} pmkid=${s.pmkid} pkts=${s.pcap_packets}`;"
+"document.getElementById('status').textContent=`mode=${s.mode} ch=${s.channel} scan=${s.scanning} sniff=${s.sniffing} cap=${s.capturing} active=${s.active} target=${s.target} eapol=${s.eapol} pmkid=${s.pmkid} pkts=${s.pcap_packets} drops=${s.pcap_dropped}${s.pcap_failed?' REC-STOPPED':''}`;"
 "aps=JSON.parse(await api('/api/scan_results')); if(sel){const m=aps.find(a=>a.bssid===sel.bssid); if(m) sel=m;} renderAps(); }catch(e){ui('refresh err '+e+' (if you used hop scan, WiFi may have dropped; reconnect to espghost-plus)','err');}}"
 "function needSel(){if(!sel){ui('Select a target AP first','err'); alert('Select a target AP first'); return false;} return true;}"
 "async function doSniff(){if(!needSel())return; await act(`/api/sniff?ch=${sel.ch}&filter=${v('f')}&pcap=1`,'POST',`Sniff start on ${sel.ssid||sel.bssid} ch ${sel.ch}`);}"
@@ -103,6 +104,7 @@ static esp_err_t status_get(httpd_req_t *req) {
     cJSON_AddBoolToObject(r,"capturing",s->capturing); cJSON_AddBoolToObject(r,"active",s->active);
     cJSON_AddStringToObject(r,"target",b); cJSON_AddStringToObject(r,"pcap_file",s->pcap_file);
     cJSON_AddNumberToObject(r,"pcap_packets",s->pcap_packets); cJSON_AddNumberToObject(r,"eapol",s->eapol_count); cJSON_AddNumberToObject(r,"pmkid",s->pmkid_count);
+    cJSON_AddNumberToObject(r,"pcap_dropped",pcap_dropped()); cJSON_AddNumberToObject(r,"pcap_sink",(int)pcap_sink()); cJSON_AddBoolToObject(r,"pcap_failed",pcap_sink_failed());
     char *out=cJSON_PrintUnformatted(r); httpd_resp_set_type(req,"application/json"); httpd_resp_sendstr(req,out); free(out); cJSON_Delete(r); return ESP_OK;
 }
 

@@ -7,6 +7,7 @@
 #include "capture.h"
 #include "active.h"
 #include "serial_stream.h"
+#include "pcap.h"
 #include "esp_console.h"
 #include "esp_system.h"
 
@@ -26,8 +27,8 @@ static int cmd_status(int argc, char **argv)
     app_state_t *s = app_state_get();
     char b[18] = "-";
     if (s->has_target) bssid_to_str(s->target_bssid, b, sizeof(b));
-    printf("mode=%d ch=%u scanning=%d sniffing=%d capturing=%d active=%d target=%s pcap=%s pkts=%u eapol=%u pmkid=%u\n",
-           s->mode, s->channel, s->scanning, s->sniffing, s->capturing, s->active, b, s->pcap_file, (unsigned)s->pcap_packets, (unsigned)s->eapol_count, (unsigned)s->pmkid_count);
+    printf("mode=%d ch=%u scanning=%d sniffing=%d capturing=%d active=%d target=%s pcap=%s pkts=%u drops=%u failed=%d eapol=%u pmkid=%u\n",
+           s->mode, s->channel, s->scanning, s->sniffing, s->capturing, s->active, b, s->pcap_file, (unsigned)s->pcap_packets, (unsigned)pcap_dropped(), pcap_sink_failed()?1:0, (unsigned)s->eapol_count, (unsigned)s->pmkid_count);
     return 0;
 }
 

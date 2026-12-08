@@ -3,6 +3,7 @@
 #include "wifi_mgr.h"
 #include "web_ui.h"
 #include "serial_cli.h"
+#include "pcap_stream.h"
 #include "storage.h"
 #include "app_log.h"
 #include "nvs_flash.h"
@@ -47,8 +48,9 @@ void app_main(void)
     ESP_ERROR_CHECK(storage_init());
     ESP_ERROR_CHECK(wifi_mgr_init());
     ESP_ERROR_CHECK(web_ui_start());
+    ESP_ERROR_CHECK(pcap_stream_start());
     ESP_ERROR_CHECK(serial_cli_start());
-    app_log("ready. AP=espghost-plus web=http://192.168.4.1/");
+    app_log("ready. AP=espghost-plus web=http://192.168.4.1/ stream=tcp:%d", PCAP_TCP_PORT);
 
     ESP_LOGI(TAG, "%s ready", APP_NAME);
 }

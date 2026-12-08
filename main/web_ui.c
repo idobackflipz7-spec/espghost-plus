@@ -65,7 +65,7 @@ static const char *INDEX_HTML =
 "aps=JSON.parse(await api('/api/scan_results')); if(sel){const m=aps.find(a=>a.bssid===sel.bssid); if(m) sel=m;} renderAps(); }catch(e){ui('refresh err '+e+' (if you used hop scan, WiFi may have dropped; reconnect to espghost-plus)','err');}}"
 "function needSel(){if(!sel){ui('Select a target AP first','err'); alert('Select a target AP first'); return false;} return true;}"
 "async function doSniff(){if(!needSel())return; await act(`/api/sniff?ch=${sel.ch}&filter=${v('f')}&pcap=1`,'POST',`Sniff start on ${sel.ssid||sel.bssid} ch ${sel.ch}`);}"
-"async function doCapture(){if(!needSel())return; await act(`/api/capture?bssid=${encodeURIComponent(sel.bssid)}&ch=${sel.ch}`,'POST',`Capture start on ${sel.ssid||sel.bssid} (${sel.bssid}) ch ${sel.ch}`);}"
+"async function doCapture(){if(!needSel())return; const ch=sel.ch||1; await act(`/api/capture?bssid=${encodeURIComponent(sel.bssid)}&ch=${ch}`,'POST',`Capture start on ${sel.ssid||sel.bssid} (${sel.bssid}) ch ${ch}`);}"
 "async function doActive(){if(!needSel())return; const mode=v('am'); if(!confirm(`Only use on networks you own/have permission to test.\\n\\nMode: ${mode}\\nTarget: ${sel.ssid||'(hidden)'} ${sel.bssid} ch ${sel.ch}\\nDuration: ${v('dur')}s`)) return;"
 "await act(`/api/active?mode=${mode}&ch=${sel.ch}&bssid=${encodeURIComponent(sel.bssid)}&dur=${v('dur')}`,'POST',`Active ${mode} started on ${sel.ssid||sel.bssid}`);}"
 "async function loadFiles(){try{const j=JSON.parse(await api('/api/files')); document.getElementById('files').innerHTML=j.files.length?j.files.map(f=>`<div><a href='/api/download?name=${encodeURIComponent(f)}'>${f}</a></div>`).join(''):'<div class=muted>none</div>';}catch(e){document.getElementById('files').textContent='err '+e;}}"
@@ -153,7 +153,31 @@ static esp_err_t sniff_post(httpd_req_t *req){ char ch[8]="1", f[8]="all", pcap[
     return httpd_resp_sendstr(req, err==ESP_OK?"ok":"err"); }
 static esp_err_t sniff_stop_post(httpd_req_t *req){ app_log("web: sniff stop"); sniffer_stop(); return httpd_resp_sendstr(req,"ok"); }
 
-static esp_err_t capture_post(httpd_req_t *req){ char bssid[24]="", ch[8]="1"; qget(req,"bssid",bssid,sizeof(bssid)); qget(req,"ch",ch,sizeof(ch)); uint8_t b[6]; if(!str_to_bssid(bssid,b)) { app_log("web: capture bad bssid '%s'", bssid); return httpd_resp_send_err(req,400,"bad bssid"); } app_log("web: capture start bssid=%s ch=%s", bssid, ch); esp_err_t err=capture_start(b,atoi(ch),true); if(err!=ESP_OK) app_log("web: capture start failed: %s", esp_err_to_name(err)); return httpd_resp_sendstr(req, err==ESP_OK?"ok":"err"); }
+static esp_err_t capture_post(httpd_req_t *req){
+    char bssid[24]="", ch[8]="0";
+    qget(req,"bssid",bssid,sizeof(bssid));
+    qget(req,"ch",ch,sizeof(ch));
+    uint8_t b[6];
+    bool have_bssid = str_to_bssid(bssid,b);
+    if (!have_bssid) {
+        app_state_t *st = app_state_get();
+        if (st->has_target) { memcpy(b, st->target_bssid, 6); have_bssid = true; app_log("web: capture using selected target (param bssid='%s')", bssid); }
+    }
+    if (!have_bssid) { app_log("web: capture bad bssid '%s'", bssid); return httpd_resp_send_err(req,400,"bad bssid"); }
+    int chi = atoi(ch);
+    if (chi <= 0) {
+        app_state_t *st = app_state_get();
+        ap_info_t *list = calloc(MAX_AP_RESULTS, sizeof(ap_info_t));
+        if (list) { size_t n=recon_get_results(list,MAX_AP_RESULTS); for(size_t i=0;i<n;i++){ if(memcmp(list[i].bssid,b,6)==0){ chi=list[i].channel; break; } } free(list); }
+        if (chi<=0 && st->has_target && memcmp(st->target_bssid,b,6)==0) chi = st->channel;
+        if (chi<=0) chi = 1;
+    }
+    char bs[18]; bssid_to_str(b,bs,sizeof(bs));
+    app_log("web: capture start bssid=%s ch=%d", bs, chi);
+    esp_err_t err=capture_start(b,(uint8_t)chi,true);
+    if(err!=ESP_OK) app_log("web: capture start failed: %s", esp_err_to_name(err));
+    return httpd_resp_sendstr(req, err==ESP_OK?"ok":"err");
+}
 static esp_err_t capture_stop_post(httpd_req_t *req){ app_log("web: capture stop"); capture_stop(); return httpd_resp_sendstr(req,"ok"); }
 
 static esp_err_t active_post(httpd_req_t *req){

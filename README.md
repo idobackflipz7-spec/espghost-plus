@@ -8,31 +8,37 @@ Custom ESP-IDF firmware for **authorized WiFi security testing** on ESP32-C3. In
 - **Capture**: EAPOL/handshake/PMKID-oriented capture for a selected target, PCAP output
 - **Active tests (gated/authorized use only)**: deauth/disassoc, beacon spam, probe spam. **Only use on networks/devices you own or have explicit written permission to test.**
 
-## Capture output: stream first (recommended)
-No SD card is needed. The device does **not** need to store large PCAPs in internal flash.
-The promiscuous RX callback only copies frames into a RAM ring buffer; a dedicated
-writer task drains it. Captures can be streamed live to a PC over **TCP** or **serial**,
-so capture length is not limited by flash and the radio is never blocked by flash I/O.
+## Capture output modes (choose one)
 
-### TCP PCAP streaming (best for large captures)
-1. Connect your PC to the `espghost-plus` AP.
-2. Run the tool (writes a normal `.pcap` locally, nothing stored on the ESP32):
+The web UI has an **Output mode** checkbox per capture/sniff: **Save to device file**, **TCP stream**, or **Serial stream**.
+- **Save to device file (SPIFFS)**: easiest, but limited (~256KB) and meant for small captures. Download from web UI.
+- **TCP/Serial stream (recommended for real captures)**: the ESP32 does NOT store the pcap. It streams a live `.pcap` directly to your PC, so there is no storage limit and no flash writes that can stall WiFi. The RX callback only copies frames into a RAM buffer; a writer task drains it.
+
+### How to use TCP stream (recommended, no USB needed)
+1. Flash the firmware and power the ESP32-C3.
+2. On your PC connect WiFi to `espghost-plus` (password `ghost1234`).
+3. Open `http://192.168.4.1/`, press **Scan (hop)**, wait, tap a target to select it.
+4. In the web UI tick **TCP stream** (it will show the exact command). The web UI only arms/selects the target; the PC command starts the actual stream.
+5. On your PC run (replace bssid/channel with the ones shown):
 ```bash
-python3 tools/pcap_tcp_capture.py --target --channel - --seconds 60 --out hl.pcap
+python3 tools/pcap_tcp_capture.py --bssid AA:BB:CC:DD:EE:FF --channel 6 --seconds 60 --out capture.pcap
+# or raw sniff:
 python3 tools/pcap_tcp_capture.py --sniff --channel 6 --filter all --seconds 30 --out sniff.pcap
-python3 tools/pcap_tcp_capture.py --bssid AA:BB:CC:DD:EE:FF --channel 11 --packets 1000 --out cap.pcap
 ```
-TCP protocol (port `19000`): connect, send one ASCII line, then read a raw `.pcap` stream:
-```text
-capture <target|BSSID> <ch|-> <max_packets> <max_seconds>
-sniff   <ch> <all|mgmt|data|eapol> <max_packets> <max_seconds>
-```
-`0` packet/second limits mean "no limit"; `-` channel means the selected target's channel.
-Open the resulting file in Wireshark / `hcxpcapngtool`.
+6. When it finishes you get a local `capture.pcap` — open in Wireshark / `hcxpcapngtool`.
 
-> Single radio note: promiscuous capture changes the radio channel. If you capture on a
-> channel different from the control AP (default ch 1), the TCP control connection may drop.
-> Capture on the AP's channel, or use serial streaming, for the most reliable long sessions.
+Notes:
+- Nothing is saved on the device in TCP/Serial mode.
+- Single radio: capturing on a different channel than the control AP (default ch 1) can drop the web/TCP link. For best reliability capture on the AP channel, or use Serial mode.
+
+### How to use Serial stream (most reliable, USB cable)
+1. Plug the ESP32-C3 into your PC via USB.
+2. Select target in the web UI (or know its BSSID/channel) and tick **Serial stream**.
+3. Run on your PC (replace PORT):
+```bash
+python3 tools/pcap_serial_capture.py --port /dev/ttyACM0 --bssid AA:BB:CC:DD:EE:FF --channel 6 --seconds 60 --out capture.pcap
+```
+This uses the serial CLI capture stream (no SPIFFS).
 
 ## Build / Flash (ESP-IDF)
 ```bash

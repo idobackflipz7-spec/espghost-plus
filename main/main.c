@@ -45,7 +45,8 @@ void app_main(void)
     ESP_ERROR_CHECK(esp_netif_init());
     ESP_ERROR_CHECK(esp_event_loop_create_default());
 
-    ESP_ERROR_CHECK(storage_init());
+    app_log_init();
+        ESP_ERROR_CHECK(storage_init());
     ESP_ERROR_CHECK(wifi_mgr_init());
     ESP_ERROR_CHECK(web_ui_start());
     ESP_ERROR_CHECK(pcap_stream_start());

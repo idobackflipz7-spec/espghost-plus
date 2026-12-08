@@ -595,7 +595,7 @@ esp_err_t web_ui_start(void)
     httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
     cfg.uri_match_fn = uri_match;
     cfg.stack_size = 8192;
-    cfg.max_uri_handlers = 32;
+    cfg.max_uri_handlers = 64;
     cfg.lru_purge_enable = true;
     ESP_ERROR_CHECK(httpd_start(&s_server, &cfg));
     for (size_t i=0;i<sizeof(routes)/sizeof(routes[0]);i++) httpd_register_uri_handler(s_server, &routes[i]);

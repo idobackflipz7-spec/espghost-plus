@@ -98,8 +98,8 @@ static esp_err_t not_found_handler(httpd_req_t *req, httpd_err_code_t err)
 {
     (void)err;
     app_log("web: 404 %s %s", method_name(req->method), req->uri);
-    char msg[160];
-    snprintf(msg, sizeof(msg), "No handler for %s %s", method_name(req->method), req->uri);
+    char msg[128];
+    snprintf(msg, sizeof(msg), "No handler for %.8s %.96s", method_name(req->method), req->uri);
     httpd_resp_send_err(req, HTTPD_404_NOT_FOUND, msg);
     return ESP_OK;
 }

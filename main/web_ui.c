@@ -52,7 +52,7 @@ static const char *INDEX_HTML =
 ".outopt{display:flex;gap:8px;align-items:flex-start;padding:6px 0}.outopt input{margin-top:3px}"
 ".stack{display:flex;flex-direction:column;gap:14px}"
 "</style></head><body><div class='wrap'>"
-"<div class='hdr'><div class='brand'><div class='logo'>G+</div><div><h1>espghost-plus <span class='sub'>v0.7.0</span></h1><div class='sub'>ESP32-C3 WiFi security toolkit &bull; for authorized testing only</div></div></div>"
+"<div class='hdr'><div class='brand'><div class='logo'>G+</div><div><h1>espghost-plus <span class='sub'>v0.8.0</span></h1><div class='sub'>ESP32-C3 WiFi security toolkit &bull; for authorized testing only</div></div></div>"
 "<div class='pill' id='conn'>connecting...</div></div>"
 "<div class='banner'>Use only on networks/devices you own or have explicit written permission to test. Active actions (deauth/disassoc/beacon/probe) can disrupt networks.</div>"
 
@@ -95,9 +95,11 @@ static const char *INDEX_HTML =
 "<div class='small' style='font-weight:700;margin-bottom:6px'>Smart capture (SPIFFS-friendly, handshakes only)</div>"
 "<div class='muted small' style='margin-bottom:8px'>Saves only EAPOL handshake frames to SPIFFS (no junk), so it fits limited flash. Use when you just need a .pcap for hashcat/hcxpcapngtool.</div>"
 "<div class='row'><button class='good' onclick='doSmartCapture()'>Smart capture (EAPOL only)</button></div>"
-"<div class='row' style='margin-top:8px'><label>Deauth</label><input id='dsec' value='60' size='4'><span class='muted small'>sec</span><label>then capture</label><input id='csec' value='90' size='4'><span class='muted small'>sec</span>"
-"<button class='danger' onclick='doDeauthCapture()'>Deauth + Smart capture</button></div>"
-"<div class='muted small' style='margin-top:4px'>Deauth+Capture: sends deauth bursts to the selected target (authorized only), then listens for EAPOL handshakes and saves only them to SPIFFS.</div>"
+"<div class='row' style='margin-top:8px'><label>Stimulus</label><select id='smode'><option value='deauth'>deauth</option><option value='disassoc'>disassoc</option><option value='beacon'>beacon</option><option value='probe'>probe</option></select>"
+"<label>for</label><input id='dsec' value='60' size='4'><span class='muted small'>sec</span><label>then capture</label><input id='csec' value='120' size='4'><span class='muted small'>sec</span></div>"
+"<div class='row' style='margin-top:6px'><label>SSID (beacon/probe)</label><input id='sssid' placeholder='(auto/random if empty)' style='min-width:160px'>"
+"<button class='danger' onclick='doStimCapture()'>Run Stimulus + Smart capture</button></div>"
+"<div class='muted small' style='margin-top:4px'>Runs selected stimulus (deauth/disassoc/beacon/probe, authorized only) against the selected target, then smart-captures only EAPOL handshakes to SPIFFS. Auto-stops/saves when a handshake/PMKID is captured.</div>"
 "<div class='modebox'><div class='small' style='font-weight:700;margin-bottom:6px'>Output mode (for normal capture/sniff)</div>"
 "<div class='outopt'><input type='checkbox' id='outFile' checked onchange='setOut(\"file\")'><div><b>Save to device file (SPIFFS)</b><div class='muted small'>Small/limited (~256KB). Good for quick tests. Download below.</div></div></div>"
 "<div class='outopt'><input type='checkbox' id='outTcp' onchange='setOut(\"tcp\")'><div><b>TCP stream to PC (recommended)</b><div class='muted small'>No storage limit, no flash writes. Streams live .pcap to your PC over WiFi.</div></div></div>"
@@ -160,7 +162,7 @@ static const char *INDEX_HTML =
 "async function doSniff(){if(!needSel())return; if(outMode!=='file'){setOut(outMode); ui('TCP/Serial mode selected: run the command shown above on your PC to start the stream. (Nothing is saved on the device in this mode.)','ok'); return;} await act(`/api/sniff?ch=${sel.ch}&filter=${v('f')}&pcap=1`,'POST',`Sniff start on ${sel.ssid||sel.bssid} ch ${sel.ch}`);}"
 "async function doCapture(){if(!needSel())return; if(outMode!=='file'){setOut(outMode); ui('TCP/Serial mode selected: run the command shown above on your PC to start the stream. (Nothing is saved on the device in this mode.)','ok'); return;} const ch=sel.ch||1; await act(`/api/capture?bssid=${encodeURIComponent(sel.bssid)}&ch=${ch}`,'POST',`Capture start on ${sel.ssid||sel.bssid} (${sel.bssid}) ch ${ch}`);}"
 "async function doSmartCapture(){if(!needSel())return; const ch=sel.ch||1; await act(`/api/capture_smart?bssid=${encodeURIComponent(sel.bssid)}&ch=${ch}`,'POST',`Smart capture (EAPOL only) started on ${sel.ssid||sel.bssid} ch ${ch}`);}"
-"async function doDeauthCapture(){if(!needSel())return; const ch=sel.ch||1; const ds=v('dsec')||60; const cs=v('csec')||90; if(!confirm(`AUTHORIZED USE ONLY.\\n\\nDeauth target for ${ds}s then smart-capture handshakes for ${cs}s?\\n\\nTarget: ${sel.ssid||'(hidden)'} ${sel.bssid} ch ${ch}`)) return; await act(`/api/capture_deauth?bssid=${encodeURIComponent(sel.bssid)}&ch=${ch}&deauth_sec=${encodeURIComponent(ds)}&capture_sec=${encodeURIComponent(cs)}`,'POST',`Deauth+Smart capture started on ${sel.ssid||sel.bssid} ch ${ch}`);}"
+"async function doStimCapture(){if(!needSel())return; const ch=sel.ch||1; const mode=v('smode')||'deauth'; const ds=v('dsec')||60; const cs=v('csec')||120; const ssid=v('sssid')||''; if(!confirm(`AUTHORIZED USE ONLY.\\n\\nRun ${mode} for ${ds}s then smart-capture handshakes for ${cs}s?\\n\\nTarget: ${sel.ssid||'(hidden)'} ${sel.bssid} ch ${ch}`)) return; await act(`/api/capture_deauth?mode=${encodeURIComponent(mode)}&bssid=${encodeURIComponent(sel.bssid)}&ch=${ch}&stim_sec=${encodeURIComponent(ds)}&capture_sec=${encodeURIComponent(cs)}&ssid=${encodeURIComponent(ssid)}`,'POST',`${mode}+Smart capture started on ${sel.ssid||sel.bssid} ch ${ch}`);}"
 "function toggleActiveOpts(){const m=v('am'); $('ssidOpts').style.display=(m==='beacon'||m==='probe')?'block':'none';}"
 "async function doActive(){const mode=v('am'); const ch=v('ach')|| (sel?sel.ch:1); if((mode==='deauth'||mode==='disassoc') && !needSel()) return;"
 " const ssid=$('assid').value||''; const rnd=$('arand').checked?'1':'0';"
@@ -327,18 +329,21 @@ static esp_err_t capture_smart_post(httpd_req_t *req){
 }
 
 static esp_err_t capture_deauth_post(httpd_req_t *req){
-    char bssid[24]="", ch[8]="0", dsec[8]="60", csec[8]="90";
+    char bssid[24]="", ch[8]="0", dsec[8]="60", csec[8]="90", mode[16]="deauth", ssid[40]="";
     qget(req,"bssid",bssid,sizeof(bssid));
     qget(req,"ch",ch,sizeof(ch));
     qget(req,"deauth_sec",dsec,sizeof(dsec));
+    qget(req,"stim_sec",dsec,sizeof(dsec));
     qget(req,"capture_sec",csec,sizeof(csec));
+    qget(req,"mode",mode,sizeof(mode));
+    qget(req,"ssid",ssid,sizeof(ssid));
     uint8_t b[6];
     bool have_bssid = str_to_bssid(bssid,b);
     if (!have_bssid) {
         app_state_t *st = app_state_get();
         if (st->has_target) { memcpy(b, st->target_bssid, 6); have_bssid = true; }
     }
-    if (!have_bssid) { app_log("web: deauth-capture bad bssid '%s'", bssid); return httpd_resp_send_err(req,400,"bad bssid"); }
+    if (!have_bssid) { return httpd_resp_send_err(req,400,"bad bssid"); }
     int chi = atoi(ch);
     if (chi <= 0) {
         app_state_t *st = app_state_get();
@@ -349,10 +354,15 @@ static esp_err_t capture_deauth_post(httpd_req_t *req){
     }
     int ds = atoi(dsec); if (ds<=0) ds=60;
     int cs = atoi(csec); if (cs<=0) cs=90;
+    cap_stim_mode_t sm = CAP_STIM_DEAUTH;
+    if (!strcmp(mode,"disassoc")) sm = CAP_STIM_DISASSOC;
+    else if (!strcmp(mode,"beacon")) sm = CAP_STIM_BEACON;
+    else if (!strcmp(mode,"probe")) sm = CAP_STIM_PROBE;
+    else if (!strcmp(mode,"deauth")) sm = CAP_STIM_DEAUTH;
     char bs[18]; bssid_to_str(b,bs,sizeof(bs));
-    app_log("web: deauth-capture start bssid=%s ch=%d deauth=%ds capture=%ds", bs, chi, ds, cs);
-    esp_err_t err=capture_start_deauth_then_smart(b,(uint8_t)chi, ds, cs);
-    if(err!=ESP_OK) app_log("web: deauth-capture start failed: %s", esp_err_to_name(err));
+    app_log("web: stim-capture start mode=%s bssid=%s ch=%d stim=%ds capture=%ds ssid='%s'", mode, bs, chi, ds, cs, ssid);
+    esp_err_t err=capture_start_stimulus_then_smart(sm, b,(uint8_t)chi, ssid[0]?ssid:NULL, ds, cs);
+    if(err!=ESP_OK) app_log("web: stim-capture start failed: %s", esp_err_to_name(err));
     return httpd_resp_sendstr(req, err==ESP_OK?"ok":"err");
 }
 

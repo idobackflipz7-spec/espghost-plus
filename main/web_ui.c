@@ -16,6 +16,7 @@
 #include "app_log.h"
 #include "storage.h"
 #include "pcap.h"
+#include "karma.h"
 
 static const char *TAG = "web";
 static httpd_handle_t s_server;
@@ -51,7 +52,7 @@ static const char *INDEX_HTML =
 ".outopt{display:flex;gap:8px;align-items:flex-start;padding:6px 0}.outopt input{margin-top:3px}"
 ".stack{display:flex;flex-direction:column;gap:14px}"
 "</style></head><body><div class='wrap'>"
-"<div class='hdr'><div class='brand'><div class='logo'>G+</div><div><h1>espghost-plus <span class='sub'>v0.6.0</span></h1><div class='sub'>ESP32-C3 WiFi security toolkit &bull; for authorized testing only</div></div></div>"
+"<div class='hdr'><div class='brand'><div class='logo'>G+</div><div><h1>espghost-plus <span class='sub'>v0.7.0</span></h1><div class='sub'>ESP32-C3 WiFi security toolkit &bull; for authorized testing only</div></div></div>"
 "<div class='pill' id='conn'>connecting...</div></div>"
 "<div class='banner'>Use only on networks/devices you own or have explicit written permission to test. Active actions (deauth/disassoc/beacon/probe) can disrupt networks.</div>"
 
@@ -112,6 +113,12 @@ static const char *INDEX_HTML =
 "<div class='row' style='margin-top:10px'><button class='danger' onclick='doActive()'>Start active</button><button onclick=\"act('/api/active_stop','POST','Active stop requested')\">Stop active</button></div>"
 "<div class='muted small' style='margin-top:6px'>Deauth/disassoc use the selected target BSSID. Beacon/probe spam broadcast on chosen channel.</div></div>"
 
+"<div class='card'><h3><span class='dot'></span>Karma / Probe Responder (authorized only)</h3>"
+"<div class='muted small'>Listens for probe requests from nearby devices and responds with matching beacon/probe-response frames (SSID impersonation). Useful for testing client probe behavior. Use only in authorized lab environments.</div>"
+"<div class='row' style='margin-top:8px'><label>Ch</label><input id='kch' value='1' size='3'><label>Dur(s)</label><input id='kdur' value='120' size='4'>"
+"<button class='danger' onclick='doKarmaStart()'>Start Karma</button><button onclick=\"act('/api/karma_stop','POST','Karma stop requested')\">Stop</button><button onclick='loadKarma()'>Refresh SSIDs</button></div>"
+"<pre id='karma' class='mono muted'>Not running.</pre></div>"
+
 "<div class='card'><h3><span class='dot'></span>WPS PIN Tools (authorized only)</h3>"
 "<div class='muted small'>Generates common/default WPS PIN candidates for the selected target (ComputePIN/Zhao + common list). For testing router WPS exposure. ESP32-C3 does not run a full WPS pixie-dust exchange on-board; generate pins here and test with a dedicated tool (e.g. reaver/bully/pixiewps) on your PC.</div>"
 "<div class='row' style='margin-top:8px'><button onclick='loadPins()'>Generate PINs for selected target</button></div>"
@@ -164,6 +171,8 @@ static const char *INDEX_HTML =
 "async function loadFiles(){try{const j=JSON.parse(await api('/api/files')); $('files').innerHTML=j.files.length?j.files.map(f=>`<div style='padding:4px 0'><a class='mono' style='color:#9ec1ff' href='/api/download?name=${encodeURIComponent(f)}'>${esc(f)}</a></div>`).join(''):'<div class=muted>none</div>'; const st=JSON.parse(await api('/api/storage')); $('storage').textContent=`used ${st.used}/${st.total} (free ${st.free})`;}catch(e){$('files').textContent='err '+e;}}"
 "async function loadLog(){try{$('log').textContent=await api('/api/log')||'(no log)';}catch(e){$('log').textContent='log err '+e;}}"
 "async function loadPins(){if(!needSel())return; try{const j=JSON.parse(await api('/api/wps_pins?bssid='+encodeURIComponent(sel.bssid))); let out='Target: '+j.bssid+'\\nComputePIN (Zhao): '+j.compute_pin+'\\n\\nDerived:\\n'+(j.derived_pins||[]).join('\\n')+'\\n\\nCommon/default PINs:\\n'+(j.common_pins||[]).join('\\n'); out+='\\n\\nNote: test on your own equipment with reaver/bully/pixiewps as appropriate.'; $('pins').textContent=out; $('pins').classList.remove('muted');}catch(e){$('pins').textContent='pin err '+e;}}"
+"async function doKarmaStart(){const ch=v('kch')||1; const dur=v('kdur')||120; if(!confirm(`AUTHORIZED USE ONLY.\\n\\nStart Karma responder on ch ${ch} for ${dur}s?`)) return; await act(`/api/karma_start?ch=${encodeURIComponent(ch)}&dur=${encodeURIComponent(dur)}`,'POST','Karma start'); setTimeout(loadKarma,1500);}"
+"async function loadKarma(){try{const j=JSON.parse(await api('/api/karma_status')); let out='Probed SSIDs: '+j.count+' | frames sent: '+j.sent+'\\n\\n'; out += (j.ssids&&j.ssids.length)?j.ssids.map((s,i)=>`${i+1}. ${s}`).join('\\n'):'(none yet)'; $('karma').textContent=out; $('karma').classList.remove('muted');}catch(e){$('karma').textContent='karma err '+e;}}"
 "refresh(); loadFiles(); loadLog(); toggleActiveOpts(); setInterval(()=>{refresh(); loadLog();},5000);"
 "</script></body></html>";
 
@@ -439,7 +448,31 @@ static esp_err_t active_post(httpd_req_t *req){
     if(err!=ESP_OK) app_log("web: active start failed: %s", esp_err_to_name(err));
     return httpd_resp_sendstr(req, err==ESP_OK?"ok":"busy/err");
 }
-static esp_err_t active_stop_post(httpd_req_t *req){ app_log("web: active stop"); active_stop(); return httpd_resp_sendstr(req,"ok"); }
+static esp_err_t active_stop_post(httpd_req_t *req){ app_log("web: active stop"); active_stop(); karma_stop(); return httpd_resp_sendstr(req,"ok"); }
+
+static esp_err_t karma_start_post(httpd_req_t *req){
+    char ch[8]="1", dur[8]="60";
+    qget(req,"ch",ch,sizeof(ch)); qget(req,"dur",dur,sizeof(dur));
+    int chi = atoi(ch); if (chi<=0||chi>14) chi=1;
+    int d = atoi(dur); if (d<=0) d=60; if (d>600) d=600;
+    app_log("web: karma start ch=%d dur=%d", chi, d);
+    esp_err_t err = karma_start((uint8_t)chi, d);
+    if (err!=ESP_OK) app_log("web: karma start failed: %s", esp_err_to_name(err));
+    return httpd_resp_sendstr(req, err==ESP_OK?"ok":"err/busy");
+}
+static esp_err_t karma_stop_post(httpd_req_t *req){ app_log("web: karma stop"); karma_stop(); return httpd_resp_sendstr(req,"ok"); }
+static esp_err_t karma_status_get(httpd_req_t *req){
+    char ssids[20][33]; size_t n = karma_get_ssids(ssids, 20);
+    cJSON *o=cJSON_CreateObject();
+    cJSON_AddNumberToObject(o,"count",(int)n);
+    cJSON_AddNumberToObject(o,"sent",(int)karma_sent());
+    cJSON *arr=cJSON_CreateArray();
+    for(size_t i=0;i<n;i++) cJSON_AddItemToArray(arr,cJSON_CreateString(ssids[i]));
+    cJSON_AddItemToObject(o,"ssids",arr);
+    char *out=cJSON_PrintUnformatted(o);
+    httpd_resp_set_type(req,"application/json");
+    httpd_resp_sendstr(req,out); free(out); cJSON_Delete(o); return ESP_OK;
+}
 
 static esp_err_t log_get(httpd_req_t *req){
     char *buf = calloc(1, 4096);
@@ -523,6 +556,11 @@ static httpd_uri_t routes[] = {
     { .uri="/api/active", .method=HTTP_GET, .handler=active_post },
     { .uri="/api/active_stop", .method=HTTP_POST, .handler=active_stop_post },
     { .uri="/api/active_stop", .method=HTTP_GET, .handler=active_stop_post },
+    { .uri="/api/karma_start", .method=HTTP_POST, .handler=karma_start_post },
+    { .uri="/api/karma_start", .method=HTTP_GET, .handler=karma_start_post },
+    { .uri="/api/karma_stop", .method=HTTP_POST, .handler=karma_stop_post },
+    { .uri="/api/karma_stop", .method=HTTP_GET, .handler=karma_stop_post },
+    { .uri="/api/karma_status", .method=HTTP_GET, .handler=karma_status_get },
     { .uri="/api/log", .method=HTTP_GET, .handler=log_get },
     { .uri="/api/storage", .method=HTTP_GET, .handler=storage_get },
     { .uri="/api/storage/clear", .method=HTTP_POST, .handler=storage_clear_post },

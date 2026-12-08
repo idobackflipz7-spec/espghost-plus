@@ -8,6 +8,7 @@ idf_component_register(
         "active.c"
         "pcap.c"
         "pcap_stream.c"
+        "karma.c"
         "web_ui.c"
         "serial_cli.c"
         "storage.c"

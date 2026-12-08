@@ -9,7 +9,7 @@
 #include "freertos/semphr.h"
 
 #define APP_NAME "espghost-plus"
-#define APP_VERSION "v0.6.0"
+#define APP_VERSION "v0.7.0"
 #define MAX_AP_RESULTS 64
 #define PCAP_SNAPLEN 512
 #define CAPTURE_DIR "/spiffs"

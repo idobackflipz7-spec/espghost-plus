@@ -3,6 +3,7 @@
 #include "wifi_mgr.h"
 #include "esp_wifi.h"
 #include "esp_random.h"
+#include "app_log.h"
 
 static const char *TAG = "active";
 static volatile bool s_run = false;

@@ -12,57 +12,96 @@
 #include "esp_wifi.h"
 #include "esp_netif.h"
 #include "cJSON.h"
+#include "app_log.h"
 
 static const char *TAG = "web";
 static httpd_handle_t s_server;
+
+static bool uri_match(const char *ref, const char *uri, size_t len) {
+    // match path only (ignore query string)
+    size_t ref_len = strlen(ref);
+    size_t uri_len = strcspn(uri, "?");
+    if (len == 0) len = uri_len;
+    // wildcard support (e.g. /api/*) - simple prefix '*' handling
+    const char *star = strchr(ref, '*');
+    if (star) {
+        size_t prefix = (size_t)(star - ref);
+        if (uri_len < prefix) return false;
+        return strncmp(ref, uri, prefix) == 0;
+    }
+    return (ref_len == uri_len) && (strncmp(ref, uri, uri_len) == 0);
+}
 
 static const char *INDEX_HTML =
 "<!doctype html><html><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'>"
 "<title>espghost-plus</title><style>"
 "body{font-family:system-ui,Arial;margin:12px;background:#111;color:#eee}button,input,select{margin:3px;padding:6px}"
-"pre{background:#1b1b1b;padding:10px;overflow:auto} .row{margin:8px 0;padding:10px;border:1px solid #333;border-radius:6px}"
+"pre{background:#1b1b1b;padding:10px;overflow:auto;max-height:260px} .row{margin:8px 0;padding:10px;border:1px solid #333;border-radius:6px}"
 "table{width:100%;border-collapse:collapse} th,td{padding:6px;border-bottom:1px solid #333;text-align:left;font-size:13px}"
-"tr:hover{background:#1f1f1f;cursor:pointer} tr.sel{background:#243b2a} .muted{color:#aaa}"
+"tr:hover{background:#1f1f1f;cursor:pointer} tr.sel{background:#243b2a} .muted{color:#aaa}.ok{color:#7fd37f}.err{color:#ff8080}"
 "</style></head><body>"
-"<h2>espghost-plus</h2><p class='muted'>For authorized security testing only.</p>"
+"<h2>espghost-plus</h2><p class='muted'>For authorized security testing only. Connect to AP <b>espghost-plus</b> and use this page.</p>"
 "<div class='row'><b>Status</b> <span id='status' class='muted'>loading...</span><br>"
-"<button onclick='refresh()'>Refresh</button><button onclick=\"api('/api/scan?ch=0','POST');setTimeout(refresh,1500)\">Scan (hop)</button>"
-"<button onclick=\"api('/api/scan_stop','POST');setTimeout(refresh,500)\">Stop scan</button></div>"
+"<button onclick='refresh()'>Refresh</button>"
+"<button onclick=\"act('/api/scan?ch=0','POST','Scan all channels started')\">Scan all (one-shot)</button>"
+"<button onclick=\"act('/api/scan?ch=1','POST','Hop scan started (may disconnect UI)')\">Scan hop (can drop WiFi)</button>"
+"<button onclick=\"act('/api/scan_stop','POST','Scan stop requested')\">Stop scan</button></div>"
 "<div class='row'><b>Targets (tap to select)</b><div class='muted'>Selected: <span id='tsel'>none</span></div>"
-"<table><thead><tr><th>SSID</th><th>BSSID</th><th>CH</th><th>RSSI</th><th>Seen</th></tr></thead><tbody id='aps'><tr><td colspan=5 class='muted'>No scan results yet</td></tr></tbody></table></div>"
+"<table><thead><tr><th>SSID</th><th>BSSID</th><th>CH</th><th>RSSI</th><th>Seen</th></tr></thead><tbody id='aps'><tr><td colspan=5 class='muted'>No scan results yet. Press Scan.</td></tr></tbody></table></div>"
 "<div class='row'><b>Actions on selected target</b><br>"
 "Filter <select id='f'><option value='all'>all</option><option value='mgmt'>mgmt</option><option value='data'>data</option><option value='eapol'>eapol</option></select>"
-"<button onclick='doSniff()'>Sniff target ch</button><button onclick=\"api('/api/sniff_stop','POST');setTimeout(refresh,500)\">Stop sniff</button><br>"
-"<button onclick='doCapture()'>Capture EAPOL/PMKID</button><button onclick=\"api('/api/capture_stop','POST');setTimeout(refresh,500)\">Stop capture</button><br>"
+"<button onclick='doSniff()'>Sniff target</button>"
+"<button onclick=\"act('/api/sniff_stop','POST','Sniff stop requested')\">Stop sniff</button><br>"
+"<button onclick='doCapture()'>Capture EAPOL/PMKID</button>"
+"<button onclick=\"act('/api/capture_stop','POST','Capture stop requested')\">Stop capture</button><br>"
 "<select id='am'><option>deauth</option><option>disassoc</option><option>beacon</option><option>probe</option></select>"
 "Dur(s) <input id='dur' value='10' size=4>"
-"<button onclick='doActive()'>Start active</button><button onclick=\"api('/api/active_stop','POST');setTimeout(refresh,500)\">Stop active</button></div>"
+"<button onclick='doActive()'>Start active</button>"
+"<button onclick=\"act('/api/active_stop','POST','Active stop requested')\">Stop active</button></div>"
 "<div class='row'><b>PCAP files</b> <button onclick='loadFiles()'>Refresh files</button><div id='files' class='muted'></div></div>"
+"<div class='row'><b>Activity log</b> <button onclick='loadLog()'>Refresh log</button>"
+"<pre id='log' class='muted'>loading...</pre></div>"
 "<pre id='out'>ready</pre>"
 "<script>"
 "let sel=null,aps=[];"
 "function v(id){return document.getElementById(id).value}"
 "function esc(s){return (s||'').replace(/[&<>]/g,c=>({ '&':'&amp;','<':'&lt;','>':'&gt;' }[c]))}"
-"async function api(u,m='GET'){const r=await fetch(u,{method:m});const t=await r.text();document.getElementById('out').textContent=t;return t;}"
-"function renderAps(){const tb=document.getElementById('aps'); if(!aps.length){tb.innerHTML='<tr><td colspan=5 class=muted>No scan results yet</td></tr>';return;}"
+"function ui(msg,cls){const o=document.getElementById('out'); o.className=cls||''; o.textContent=msg; }"
+"async function api(u,m='GET'){const r=await fetch(u,{method:m,cache:'no-store'});const t=await r.text(); if(!r.ok) throw new Error(r.status+' '+t); return t;}"
+"async function act(u,m,msg){try{ui(msg+' ...'); const t=await api(u,m); ui(msg+': '+t,'ok'); await loadLog(); await refresh();}catch(e){ui('ERR '+msg+': '+e,'err'); await loadLog();}}"
+"function renderAps(){const tb=document.getElementById('aps'); if(!aps.length){tb.innerHTML='<tr><td colspan=5 class=muted>No scan results yet. Press Scan.</td></tr>';return;}"
 "tb.innerHTML=aps.map((a,i)=>`<tr class='${sel&&sel.bssid===a.bssid?\"sel\":\"\"}' onclick='pick(${i})'><td>${esc(a.ssid||'(hidden)')}</td><td>${a.bssid}</td><td>${a.ch}</td><td>${a.rssi}</td><td>${a.seen||1}</td></tr>`).join('');"
 "document.getElementById('tsel').textContent=sel?`${sel.ssid||'(hidden)'} ${sel.bssid} (ch ${sel.ch})`:'none';}"
-"function pick(i){sel=aps[i]; renderAps();}"
-"async function refresh(){try{const s=JSON.parse(await (await fetch('/api/status',{cache:'no-store'})).text());"
+"async function pick(i){sel=aps[i]; renderAps(); try{await api(`/api/select?bssid=${encodeURIComponent(sel.bssid)}`,'POST'); ui('Selected target: '+(sel.ssid||'(hidden)')+' '+sel.bssid+' ch '+sel.ch,'ok'); loadLog();}catch(e){ui('Select failed: '+e,'err');}}"
+"async function refresh(){try{const s=JSON.parse(await api('/api/status'));"
 "document.getElementById('status').textContent=`mode=${s.mode} ch=${s.channel} scan=${s.scanning} sniff=${s.sniffing} cap=${s.capturing} active=${s.active} target=${s.target} eapol=${s.eapol} pmkid=${s.pmkid} pkts=${s.pcap_packets}`;"
-"const r=JSON.parse(await (await fetch('/api/scan_results',{cache:'no-store'})).text()); aps=r; if(sel){const m=aps.find(a=>a.bssid===sel.bssid); if(m) sel=m;} renderAps(); }catch(e){document.getElementById('out').textContent='refresh err '+e;}}"
-"function needSel(){if(!sel){alert('Select a target AP first'); return false;} return true;}"
-"async function doSniff(){if(!needSel())return; await api(`/api/sniff?ch=${sel.ch}&filter=${v('f')}&pcap=1`,'POST'); refresh();}"
-"async function doCapture(){if(!needSel())return; await api(`/api/capture?bssid=${encodeURIComponent(sel.bssid)}&ch=${sel.ch}`,'POST'); refresh();}"
-"async function doActive(){if(!needSel())return; if(!confirm(`Only use on networks you own/have permission to test.\\nTarget: ${sel.ssid} ${sel.bssid} ch ${sel.ch}`)) return;"
-"await api(`/api/active?mode=${v('am')}&ch=${sel.ch}&bssid=${encodeURIComponent(sel.bssid)}&dur=${v('dur')}`,'POST'); refresh();}"
-"async function loadFiles(){try{const j=JSON.parse(await (await fetch('/api/files')).text()); document.getElementById('files').innerHTML=j.files.length?j.files.map(f=>`<div><a href='/api/download?name=${encodeURIComponent(f)}'>${f}</a></div>`).join(''):'<div class=muted>none</div>';}catch(e){document.getElementById('files').textContent='err';}}"
-"refresh(); loadFiles(); let poll=setInterval(refresh,5000); window.onbeforeunload=()=>clearInterval(poll);"
+"aps=JSON.parse(await api('/api/scan_results')); if(sel){const m=aps.find(a=>a.bssid===sel.bssid); if(m) sel=m;} renderAps(); }catch(e){ui('refresh err '+e+' (if you used hop scan, WiFi may have dropped; reconnect to espghost-plus)','err');}}"
+"function needSel(){if(!sel){ui('Select a target AP first','err'); alert('Select a target AP first'); return false;} return true;}"
+"async function doSniff(){if(!needSel())return; await act(`/api/sniff?ch=${sel.ch}&filter=${v('f')}&pcap=1`,'POST',`Sniff start on ${sel.ssid||sel.bssid} ch ${sel.ch}`);}"
+"async function doCapture(){if(!needSel())return; await act(`/api/capture?bssid=${encodeURIComponent(sel.bssid)}&ch=${sel.ch}`,'POST',`Capture start on ${sel.ssid||sel.bssid} (${sel.bssid}) ch ${sel.ch}`);}"
+"async function doActive(){if(!needSel())return; const mode=v('am'); if(!confirm(`Only use on networks you own/have permission to test.\\n\\nMode: ${mode}\\nTarget: ${sel.ssid||'(hidden)'} ${sel.bssid} ch ${sel.ch}\\nDuration: ${v('dur')}s`)) return;"
+"await act(`/api/active?mode=${mode}&ch=${sel.ch}&bssid=${encodeURIComponent(sel.bssid)}&dur=${v('dur')}`,'POST',`Active ${mode} started on ${sel.ssid||sel.bssid}`);}"
+"async function loadFiles(){try{const j=JSON.parse(await api('/api/files')); document.getElementById('files').innerHTML=j.files.length?j.files.map(f=>`<div><a href='/api/download?name=${encodeURIComponent(f)}'>${f}</a></div>`).join(''):'<div class=muted>none</div>';}catch(e){document.getElementById('files').textContent='err '+e;}}"
+"async function loadLog(){try{document.getElementById('log').textContent=await api('/api/log')||'(no log)';}catch(e){document.getElementById('log').textContent='log err '+e;}}"
+"refresh(); loadFiles(); loadLog(); let poll=setInterval(()=>{refresh(); loadLog();},5000); window.onbeforeunload=()=>clearInterval(poll);"
 "</script></body></html>";
 
 static esp_err_t root_get(httpd_req_t *req) {
     httpd_resp_set_type(req, "text/html");
     return httpd_resp_send(req, INDEX_HTML, HTTPD_RESP_USE_STRLEN);
+}
+
+static const char *method_name(int m){
+    switch(m){case HTTP_GET:return "GET";case HTTP_POST:return "POST";case HTTP_PUT:return "PUT";case HTTP_DELETE:return "DELETE";default:return "?";}
+}
+static esp_err_t not_found_handler(httpd_req_t *req, httpd_err_code_t err)
+{
+    (void)err;
+    app_log("web: 404 %s %s", method_name(req->method), req->uri);
+    char msg[160];
+    snprintf(msg, sizeof(msg), "No handler for %s %s", method_name(req->method), req->uri);
+    httpd_resp_send_err(req, HTTPD_404_NOT_FOUND, msg);
+    return ESP_OK;
 }
 
 static esp_err_t status_get(httpd_req_t *req) {
@@ -79,8 +118,14 @@ static esp_err_t status_get(httpd_req_t *req) {
 
 static int qget(httpd_req_t *req, const char *key, char *val, size_t vlen){ char buf[256]; if (httpd_req_get_url_query_str(req,buf,sizeof(buf))!=ESP_OK) return 0; return httpd_query_key_value(buf,key,val,vlen)==ESP_OK; }
 
-static esp_err_t scan_post(httpd_req_t *req){ char v[8]="0"; qget(req,"ch",v,sizeof(v)); recon_start(atoi(v)); return httpd_resp_sendstr(req,"ok"); }
-static esp_err_t scan_stop_post(httpd_req_t *req){ recon_stop(); return httpd_resp_sendstr(req,"ok"); }
+static esp_err_t scan_post(httpd_req_t *req){
+    char v[8]="all"; qget(req,"ch",v,sizeof(v));
+    if (!strcmp(v,"all") || !strcmp(v,"0")) { app_log("web: scan once all channels (safe for web UI)"); recon_scan_once(); }
+    else if (!strcmp(v,"hop")) { app_log("web: scan hop start (may disrupt AP/control connection)"); recon_start(0); }
+    else { int ch=atoi(v); app_log("web: scan start fixed ch=%d", ch); recon_start((uint8_t)ch); }
+    return httpd_resp_sendstr(req,"ok");
+}
+static esp_err_t scan_stop_post(httpd_req_t *req){ app_log("web: scan stop"); recon_stop(); return httpd_resp_sendstr(req,"ok"); }
 static esp_err_t scan_results_get(httpd_req_t *req){
     ap_info_t *list = calloc(MAX_AP_RESULTS, sizeof(ap_info_t));
     if (!list) return httpd_resp_send_err(req,500,"oom");
@@ -93,35 +138,56 @@ static esp_err_t scan_results_get(httpd_req_t *req){
 
 static esp_err_t select_post(httpd_req_t *req){
     char bssid[24]=""; qget(req,"bssid",bssid,sizeof(bssid));
-    uint8_t b[6]; if(!str_to_bssid(bssid,b)) return httpd_resp_send_err(req,400,"bad bssid");
+    uint8_t b[6]; if(!str_to_bssid(bssid,b)) { app_log("web: select bad bssid '%s'", bssid); return httpd_resp_send_err(req,400,"bad bssid"); }
     ap_info_t *list = calloc(MAX_AP_RESULTS, sizeof(ap_info_t));
     if (!list) return httpd_resp_send_err(req,500,"oom");
     size_t n=recon_get_results(list,MAX_AP_RESULTS);
     for(size_t i=0;i<n;i++){
         if(memcmp(list[i].bssid,b,6)==0){
             app_state_t *s=app_state_get(); memcpy(s->target_bssid,b,6); s->has_target=true; s->channel=list[i].channel;
+            char bs[18]; bssid_to_str(b,bs,sizeof(bs));
+            app_log("web: selected target %s (%s) ch=%u", list[i].ssid[0]?list[i].ssid:"(hidden)", bs, list[i].channel);
             free(list); return httpd_resp_sendstr(req,"ok");
         }
     }
     free(list);
-    app_state_t *s=app_state_get(); memcpy(s->target_bssid,b,6); s->has_target=true; return httpd_resp_sendstr(req,"ok");
+    app_state_t *s=app_state_get(); memcpy(s->target_bssid,b,6); s->has_target=true;
+    char bs[18]; bssid_to_str(b,bs,sizeof(bs));
+    app_log("web: selected manual target %s", bs);
+    return httpd_resp_sendstr(req,"ok");
 }
 
 static esp_err_t sniff_post(httpd_req_t *req){ char ch[8]="1", f[8]="all", pcap[4]="0"; qget(req,"ch",ch,sizeof(ch)); qget(req,"filter",f,sizeof(f)); qget(req,"pcap",pcap,sizeof(pcap));
     sniff_filter_t fl=SNIFF_ALL; if(!strcmp(f,"mgmt"))fl=SNIFF_MGMT; else if(!strcmp(f,"data"))fl=SNIFF_DATA; else if(!strcmp(f,"eapol"))fl=SNIFF_EAPOL;
-    esp_err_t err=sniffer_start(atoi(ch),fl,atoi(pcap)!=0); return httpd_resp_sendstr(req, err==ESP_OK?"ok":"err"); }
-static esp_err_t sniff_stop_post(httpd_req_t *req){ sniffer_stop(); return httpd_resp_sendstr(req,"ok"); }
+    app_log("web: sniff start ch=%s filter=%s pcap=%s", ch,f,pcap);
+    esp_err_t err=sniffer_start(atoi(ch),fl,atoi(pcap)!=0);
+    if(err!=ESP_OK) app_log("web: sniff start failed: %s", esp_err_to_name(err));
+    return httpd_resp_sendstr(req, err==ESP_OK?"ok":"err"); }
+static esp_err_t sniff_stop_post(httpd_req_t *req){ app_log("web: sniff stop"); sniffer_stop(); return httpd_resp_sendstr(req,"ok"); }
 
-static esp_err_t capture_post(httpd_req_t *req){ char bssid[24]="", ch[8]="1"; qget(req,"bssid",bssid,sizeof(bssid)); qget(req,"ch",ch,sizeof(ch)); uint8_t b[6]; if(!str_to_bssid(bssid,b)) return httpd_resp_send_err(req,400,"bad bssid"); esp_err_t err=capture_start(b,atoi(ch),true); return httpd_resp_sendstr(req, err==ESP_OK?"ok":"err"); }
-static esp_err_t capture_stop_post(httpd_req_t *req){ capture_stop(); return httpd_resp_sendstr(req,"ok"); }
+static esp_err_t capture_post(httpd_req_t *req){ char bssid[24]="", ch[8]="1"; qget(req,"bssid",bssid,sizeof(bssid)); qget(req,"ch",ch,sizeof(ch)); uint8_t b[6]; if(!str_to_bssid(bssid,b)) { app_log("web: capture bad bssid '%s'", bssid); return httpd_resp_send_err(req,400,"bad bssid"); } app_log("web: capture start bssid=%s ch=%s", bssid, ch); esp_err_t err=capture_start(b,atoi(ch),true); if(err!=ESP_OK) app_log("web: capture start failed: %s", esp_err_to_name(err)); return httpd_resp_sendstr(req, err==ESP_OK?"ok":"err"); }
+static esp_err_t capture_stop_post(httpd_req_t *req){ app_log("web: capture stop"); capture_stop(); return httpd_resp_sendstr(req,"ok"); }
 
 static esp_err_t active_post(httpd_req_t *req){
     char mode[16]="", ch[8]="1", bssid[24]="", dur[8]="10"; qget(req,"mode",mode,sizeof(mode)); qget(req,"ch",ch,sizeof(ch)); qget(req,"bssid",bssid,sizeof(bssid)); qget(req,"dur",dur,sizeof(dur));
-    active_mode_t m; if(!strcmp(mode,"deauth")) m=ACT_DEAUTH; else if(!strcmp(mode,"disassoc")) m=ACT_DISASSOC; else if(!strcmp(mode,"beacon")) m=ACT_BEACON_SPAM; else if(!strcmp(mode,"probe")) m=ACT_PROBE_SPAM; else return httpd_resp_send_err(req,400,"bad mode");
+    active_mode_t m; if(!strcmp(mode,"deauth")) m=ACT_DEAUTH; else if(!strcmp(mode,"disassoc")) m=ACT_DISASSOC; else if(!strcmp(mode,"beacon")) m=ACT_BEACON_SPAM; else if(!strcmp(mode,"probe")) m=ACT_PROBE_SPAM; else { app_log("web: active bad mode '%s'", mode); return httpd_resp_send_err(req,400,"bad mode"); }
     uint8_t b[6]; uint8_t *bp=NULL; if(str_to_bssid(bssid,b)) bp=b;
-    esp_err_t err=active_start(m,bp,atoi(ch),atoi(dur)); return httpd_resp_sendstr(req, err==ESP_OK?"ok":"busy/err");
+    app_log("web: active start mode=%s ch=%s bssid=%s dur=%s", mode,ch,bssid[0]?bssid:"(none)",dur);
+    esp_err_t err=active_start(m,bp,atoi(ch),atoi(dur));
+    if(err!=ESP_OK) app_log("web: active start failed: %s", esp_err_to_name(err));
+    return httpd_resp_sendstr(req, err==ESP_OK?"ok":"busy/err");
 }
-static esp_err_t active_stop_post(httpd_req_t *req){ active_stop(); return httpd_resp_sendstr(req,"ok"); }
+static esp_err_t active_stop_post(httpd_req_t *req){ app_log("web: active stop"); active_stop(); return httpd_resp_sendstr(req,"ok"); }
+
+static esp_err_t log_get(httpd_req_t *req){
+    char *buf = calloc(1, 4096);
+    if (!buf) return httpd_resp_send_err(req,500,"oom");
+    app_log_read(buf, 4096);
+    httpd_resp_set_type(req, "text/plain");
+    httpd_resp_sendstr(req, buf);
+    free(buf);
+    return ESP_OK;
+}
 
 static esp_err_t files_get(httpd_req_t *req){
     cJSON *o=cJSON_CreateObject(); cJSON *arr=cJSON_CreateArray();
@@ -164,6 +230,7 @@ static httpd_uri_t routes[] = {
     { .uri="/api/capture_stop", .method=HTTP_POST, .handler=capture_stop_post },
     { .uri="/api/active", .method=HTTP_POST, .handler=active_post },
     { .uri="/api/active_stop", .method=HTTP_POST, .handler=active_stop_post },
+    { .uri="/api/log", .method=HTTP_GET, .handler=log_get },
     { .uri="/api/files", .method=HTTP_GET, .handler=files_get },
     { .uri="/api/download", .method=HTTP_GET, .handler=download_get },
 };
@@ -171,11 +238,13 @@ static httpd_uri_t routes[] = {
 esp_err_t web_ui_start(void)
 {
     httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
-    cfg.uri_match_fn = httpd_uri_match_wildcard;
+    cfg.uri_match_fn = uri_match;
     cfg.stack_size = 8192;
     cfg.lru_purge_enable = true;
     ESP_ERROR_CHECK(httpd_start(&s_server, &cfg));
     for (size_t i=0;i<sizeof(routes)/sizeof(routes[0]);i++) httpd_register_uri_handler(s_server, &routes[i]);
+    httpd_register_err_handler(s_server, HTTPD_404_NOT_FOUND, not_found_handler);
+    app_log("web ui ready http://192.168.4.1/ (AP ssid=espghost-plus)");
     ESP_LOGI(TAG, "web ui on http://192.168.4.1/ (AP: espghost-plus)");
     return ESP_OK;
 }

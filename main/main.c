@@ -4,6 +4,7 @@
 #include "web_ui.h"
 #include "serial_cli.h"
 #include "storage.h"
+#include "app_log.h"
 #include "nvs_flash.h"
 #include "esp_event.h"
 #include "esp_netif.h"
@@ -47,6 +48,7 @@ void app_main(void)
     ESP_ERROR_CHECK(wifi_mgr_init());
     ESP_ERROR_CHECK(web_ui_start());
     ESP_ERROR_CHECK(serial_cli_start());
+    app_log("ready. AP=espghost-plus web=http://192.168.4.1/");
 
     ESP_LOGI(TAG, "%s ready", APP_NAME);
 }

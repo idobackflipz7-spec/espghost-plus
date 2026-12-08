@@ -3,6 +3,7 @@
 #include "wifi_mgr.h"
 #include "pcap.h"
 #include "esp_wifi.h"
+#include "app_log.h"
 
 static const char *TAG = "capture";
 static uint8_t s_bssid[6];
@@ -82,6 +83,7 @@ esp_err_t capture_start(const uint8_t bssid[6], uint8_t channel, bool write_pcap
         ESP_ERROR_CHECK(pcap_open(path));
         strncpy(app_state_get()->pcap_file, path, sizeof(app_state_get()->pcap_file)-1);
         app_state_get()->pcap_packets = 0;
+        app_log("capture: pcap %s", path);
     }
     app_state_get()->eapol_count = 0;
     app_state_get()->pmkid_count = 0;
@@ -89,6 +91,8 @@ esp_err_t capture_start(const uint8_t bssid[6], uint8_t channel, bool write_pcap
     s_run = true;
     app_state_get()->capturing = true;
     app_state_get()->mode = MODE_CAPTURE;
+    char bs[18]="-"; if(s_has_bssid) bssid_to_str(s_bssid,bs,sizeof(bs));
+    app_log("capture: started ch=%u target=%s (waiting for EAPOL/handshake)", channel, bs);
     ESP_LOGI(TAG, "capture start ch=%u target=%d", channel, s_has_bssid);
     return wifi_mgr_start_promisc(capture_cb);
 }

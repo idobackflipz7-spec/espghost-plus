@@ -28,7 +28,7 @@ static const char *INDEX_HTML =
 "table{width:100%;border-collapse:collapse} th,td{padding:6px;border-bottom:1px solid #333;text-align:left;font-size:13px}"
 "tr:hover{background:#1f1f1f;cursor:pointer} tr.sel{background:#243b2a} .muted{color:#aaa}.ok{color:#7fd37f}.err{color:#ff8080}"
 "</style></head><body>"
-"<h2>espghost-plus <span class='muted' style='font-size:12px'>v0.2.0</span></h2><p class='muted'>For authorized security testing only. Connect to AP <b>espghost-plus</b> and use this page.</p>"
+"<h2>espghost-plus <span class='muted' style='font-size:12px'>v0.2.1</span></h2><p class='muted'>For authorized security testing only. Connect to AP <b>espghost-plus</b> and use this page.</p>"
 "<div class='row'><b>Status</b> <span id='status' class='muted'>loading...</span><br>"
 "<button onclick='refresh()'>Refresh</button>"
 "<button onclick=\"act('/api/scan?ch=0','POST','Scan all channels started')\">Scan all (one-shot)</button>"

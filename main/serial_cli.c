@@ -11,6 +11,14 @@
 
 static const char *TAG = "cli";
 
+static const char *auth_name(uint8_t a){
+    switch(a){
+        case 0: return "OPEN"; case 1: return "WEP"; case 2: return "WPA"; case 3: return "WPA2";
+        case 4: return "WPA/WPA2"; case 5: return "WPA2-ENT"; case 6: return "WPA3"; case 7: return "WPA2/WPA3";
+        default: return "?";
+    }
+}
+
 static int cmd_status(int argc, char **argv)
 {
     (void)argc; (void)argv;
@@ -27,40 +35,87 @@ static int cmd_scan(int argc, char **argv)
     uint8_t ch = 0;
     if (argc > 1) ch = atoi(argv[1]);
     esp_err_t err = recon_start(ch);
-    if (err == ESP_OK) printf("scan started (ch=%u, 0=hop)\n", ch);
+    if (err == ESP_OK) printf("scan started (ch=%u, 0=hop). Run 'targets' to list/select.\n", ch);
     else printf("scan err %s\n", esp_err_to_name(err));
     return 0;
 }
 
 static int cmd_scan_stop(int argc, char **argv){ (void)argc;(void)argv; recon_stop(); printf("scan stopping\n"); return 0; }
 
-static int cmd_scan_results(int argc, char **argv)
+static void print_targets(void)
 {
-    (void)argc; (void)argv;
     ap_info_t list[MAX_AP_RESULTS]; size_t n = recon_get_results(list, MAX_AP_RESULTS);
-    printf("count=%u\n", (unsigned)n);
+    app_state_t *s = app_state_get();
+    char sel[18] = "-"; if (s->has_target) bssid_to_str(s->target_bssid, sel, sizeof(sel));
+    printf("targets=%u selected=%s\n", (unsigned)n, sel);
+    printf(" ID  CH  RSSI  AUTH      BSSID              SSID\n");
     for (size_t i=0;i<n;i++){
         char b[18]; bssid_to_str(list[i].bssid,b,sizeof(b));
-        printf("%2u  ch=%2u rssi=%4d auth=%u seen=%u  %s  %s\n", (unsigned)i, list[i].channel, list[i].rssi, list[i].auth, list[i].seen, b, list[i].ssid);
+        printf("%s%2u  %2u  %4d  %-8s  %s  %s\n", (s->has_target && memcmp(s->target_bssid,list[i].bssid,6)==0)?">":" ", (unsigned)i, list[i].channel, list[i].rssi, auth_name(list[i].auth), b, list[i].ssid[0]?list[i].ssid:"(hidden)");
     }
+    if (!n) printf("(no results yet - run: scan 0, wait a few seconds, then targets)\n");
+}
+
+static int cmd_scan_results(int argc, char **argv){ (void)argc;(void)argv; print_targets(); return 0; }
+static int cmd_targets(int argc, char **argv){ (void)argc;(void)argv; print_targets(); return 0; }
+
+static int cmd_select(int argc, char **argv)
+{
+    if (argc < 2) { printf("usage: select <id|bssid>\n"); return 1; }
+    ap_info_t list[MAX_AP_RESULTS]; size_t n = recon_get_results(list, MAX_AP_RESULTS);
+    int idx = -1;
+    uint8_t bssid[6];
+    if (str_to_bssid(argv[1], bssid)) {
+        // match by bssid
+        for (size_t i=0;i<n;i++) if (memcmp(list[i].bssid,bssid,6)==0) { idx = (int)i; break; }
+        if (idx < 0) { // allow manual
+            app_state_t *s=app_state_get(); memcpy(s->target_bssid,bssid,6); s->has_target=true;
+            printf("selected manual target %s\n", argv[1]); return 0;
+        }
+    } else {
+        idx = atoi(argv[1]);
+    }
+    if (idx < 0 || (size_t)idx >= n) { printf("invalid target id\n"); return 1; }
+    app_state_t *s = app_state_get();
+    memcpy(s->target_bssid, list[idx].bssid, 6);
+    s->has_target = true;
+    s->channel = list[idx].channel;
+    char b[18]; bssid_to_str(list[idx].bssid,b,sizeof(b));
+    printf("selected [%d] %s ch=%u ssid=%s\n", idx, b, list[idx].channel, list[idx].ssid[0]?list[idx].ssid:"(hidden)");
     return 0;
+}
+
+static bool get_target(uint8_t bssid[6], uint8_t *ch)
+{
+    app_state_t *s = app_state_get();
+    if (!s->has_target) return false;
+    memcpy(bssid, s->target_bssid, 6);
+    *ch = s->channel ? s->channel : 1;
+    // prefer latest channel from scan results
+    ap_info_t list[MAX_AP_RESULTS]; size_t n = recon_get_results(list, MAX_AP_RESULTS);
+    for (size_t i=0;i<n;i++) if (memcmp(list[i].bssid,bssid,6)==0) { *ch = list[i].channel; break; }
+    return true;
 }
 
 static int cmd_sniff(int argc, char **argv)
 {
-    if (argc < 2) { printf("usage: sniff <channel> [mgmt|data|eapol|all] [pcap]\n"); return 1; }
-    uint8_t ch = atoi(argv[1]);
-    sniff_filter_t f = SNIFF_ALL;
-    bool pcap = false;
+    // sniff [ch|target] [mgmt|data|eapol|all] [pcap]
+    uint8_t ch = 0; sniff_filter_t f = SNIFF_ALL; bool pcap = true; bool use_target=false;
+    if (argc >= 2 && strcmp(argv[1],"target")==0) { use_target=true; }
+    else if (argc >= 2) ch = atoi(argv[1]);
     for (int i=2;i<argc;i++){
         if (!strcmp(argv[i],"mgmt")) f = SNIFF_MGMT;
         else if (!strcmp(argv[i],"data")) f = SNIFF_DATA;
         else if (!strcmp(argv[i],"eapol")) f = SNIFF_EAPOL;
         else if (!strcmp(argv[i],"all")) f = SNIFF_ALL;
+        else if (!strcmp(argv[i],"nopcap")) pcap = false;
         else if (!strcmp(argv[i],"pcap")) pcap = true;
     }
+    if (use_target) { uint8_t b[6]; if(!get_target(b,&ch)){ printf("no target selected. run: targets then select <id>\n"); return 1; } }
+    if (ch==0) ch = app_state_get()->channel ? app_state_get()->channel : 1;
     esp_err_t err = sniffer_start(ch, f, pcap);
-    printf(err==ESP_OK?"sniffer started\n":"sniffer err %s\n", esp_err_to_name(err));
+    printf(err==ESP_OK?"sniffer started ch=%u\n":"sniffer err %s\n", err==ESP_OK?ch:0);
+    if (err!=ESP_OK) printf("err %s\n", esp_err_to_name(err));
     return 0;
 }
 
@@ -68,12 +123,19 @@ static int cmd_sniff_stop(int argc, char **argv){ (void)argc;(void)argv; sniffer
 
 static int cmd_capture(int argc, char **argv)
 {
-    if (argc < 3) { printf("usage: capture <bssid> <channel> [pcap]\n"); return 1; }
-    uint8_t bssid[6]; if (!str_to_bssid(argv[1], bssid)) { printf("bad bssid\n"); return 1; }
-    uint8_t ch = atoi(argv[2]);
-    bool pcap = (argc > 3 && !strcmp(argv[3], "pcap")) || argc <= 3; // default on
-    esp_err_t err = capture_start(bssid, ch, pcap);
-    printf(err==ESP_OK?"capture started\n":"capture err %s\n", esp_err_to_name(err));
+    // capture [target|bssid] [channel]
+    uint8_t bssid[6]; uint8_t ch=0;
+    if (argc >= 2 && strcmp(argv[1],"target")==0) {
+        if(!get_target(bssid,&ch)){ printf("no target selected. run: targets then select <id>\n"); return 1; }
+        if (argc >= 3) ch = atoi(argv[2]);
+    } else {
+        if (argc < 3) { printf("usage: capture <target|bssid> [channel]\n"); return 1; }
+        if (!str_to_bssid(argv[1], bssid)) { printf("bad bssid\n"); return 1; }
+        ch = atoi(argv[2]);
+    }
+    esp_err_t err = capture_start(bssid, ch, true);
+    char b[18]; bssid_to_str(bssid,b,sizeof(b));
+    printf(err==ESP_OK?"capture started target=%s ch=%u\n":"capture err %s\n", err==ESP_OK?b:esp_err_to_name(err), ch);
     return 0;
 }
 
@@ -81,18 +143,31 @@ static int cmd_capture_stop(int argc, char **argv){ (void)argc;(void)argv; captu
 
 static int cmd_active(int argc, char **argv)
 {
-    // usage: active <deauth|disassoc|beacon|probe> <channel> [bssid] [duration_sec]
-    if (argc < 3) { printf("usage: active <deauth|disassoc|beacon|probe> <channel> [bssid] [duration_sec]\n"); return 1; }
+    // active <deauth|disassoc|beacon|probe> <target|channel> [bssid] [duration_sec]
+    if (argc < 3) { printf("usage: active <deauth|disassoc|beacon|probe> <target|ch> [bssid] [dur]\n"); return 1; }
     active_mode_t mode;
     if (!strcmp(argv[1],"deauth")) mode=ACT_DEAUTH;
     else if (!strcmp(argv[1],"disassoc")) mode=ACT_DISASSOC;
     else if (!strcmp(argv[1],"beacon")) mode=ACT_BEACON_SPAM;
     else if (!strcmp(argv[1],"probe")) mode=ACT_PROBE_SPAM;
     else { printf("bad mode\n"); return 1; }
-    uint8_t ch = atoi(argv[2]);
-    uint8_t bssid[6]; uint8_t *bp = NULL; int dur = 10;
-    if (argc >= 4 && str_to_bssid(argv[3], bssid)) { bp = bssid; if (argc>=5) dur = atoi(argv[4]); }
-    else if (argc >= 4) dur = atoi(argv[3]);
+
+    uint8_t ch = 0; uint8_t bssid[6]; uint8_t *bp = NULL; int dur = 10;
+    if (strcmp(argv[2], "target")==0) {
+        if (mode==ACT_DEAUTH || mode==ACT_DISASSOC) {
+            if(!get_target(bssid,&ch)){ printf("no target selected\n"); return 1; }
+            bp = bssid;
+        } else {
+            app_state_t *s=app_state_get(); ch = s->channel ? s->channel : 1;
+            if (s->has_target) { ap_info_t l[MAX_AP_RESULTS]; size_t n=recon_get_results(l,MAX_AP_RESULTS); for(size_t i=0;i<n;i++) if(memcmp(l[i].bssid,s->target_bssid,6)==0){ch=l[i].channel;break;} }
+        }
+        if (argc >= 4) dur = atoi(argv[3]);
+    } else {
+        ch = atoi(argv[2]);
+        if (argc >= 4 && str_to_bssid(argv[3], bssid)) { bp = bssid; if (argc>=5) dur = atoi(argv[4]); }
+        else if (argc >= 4) dur = atoi(argv[3]);
+    }
+    if ((mode==ACT_DEAUTH || mode==ACT_DISASSOC) && !bp) { printf("deauth/disassoc require target or bssid\n"); return 1; }
     esp_err_t err = active_start(mode, bp, ch, dur);
     printf(err==ESP_OK?"active started (authorized use only)\n":"active err %s\n", err==ESP_ERR_INVALID_STATE?"busy":esp_err_to_name(err));
     return 0;
@@ -118,11 +193,13 @@ esp_err_t serial_cli_start(void)
     register_cmd("scan", "scan [ch|0=hop]", cmd_scan);
     register_cmd("scan_stop", "Stop scan", cmd_scan_stop);
     register_cmd("scan_results", "List scan results", cmd_scan_results);
-    register_cmd("sniff", "sniff <ch> [mgmt|data|eapol|all] [pcap]", cmd_sniff);
+    register_cmd("targets", "List/selectable targets", cmd_targets);
+    register_cmd("select", "select <id|bssid>", cmd_select);
+    register_cmd("sniff", "sniff <ch|target> [mgmt|data|eapol|all] [pcap|nopcap]", cmd_sniff);
     register_cmd("sniff_stop", "Stop sniffer", cmd_sniff_stop);
-    register_cmd("capture", "capture <bssid> <ch> [pcap]", cmd_capture);
+    register_cmd("capture", "capture <target|bssid> [ch]", cmd_capture);
     register_cmd("capture_stop", "Stop capture", cmd_capture_stop);
-    register_cmd("active", "active <deauth|disassoc|beacon|probe> <ch> [bssid] [dur]", cmd_active);
+    register_cmd("active", "active <deauth|disassoc|beacon|probe> <target|ch> [bssid] [dur]", cmd_active);
     register_cmd("active_stop", "Stop active", cmd_active_stop);
 
     ESP_ERROR_CHECK(esp_console_start_repl(repl));

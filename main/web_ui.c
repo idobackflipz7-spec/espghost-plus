@@ -18,23 +18,46 @@ static httpd_handle_t s_server;
 
 static const char *INDEX_HTML =
 "<!doctype html><html><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'>"
-"<title>espghost-plus</title><style>body{font-family:system-ui,Arial;margin:16px;background:#111;color:#eee}button,input,select{margin:4px;padding:6px}pre{background:#222;padding:10px;overflow:auto} .row{margin:8px 0;padding:8px;border:1px solid #333}</style></head>"
-"<body><h2>espghost-plus</h2><p><small>For authorized security testing only.</small></p>"
-"<div class='row'><button onclick=\"api('/api/status')\">Status</button><button onclick=\"api('/api/scan?ch=0','POST')\">Scan hop</button>"
-"<button onclick=\"api('/api/scan_stop','POST')\">Stop scan</button><button onclick=\"api('/api/scan_results')\">Results</button></div>"
-"<div class='row'>Ch <input id='ch' value='6' size=3> BSSID <input id='bssid' value='ff:ff:ff:ff:ff:ff' size=20>"
-"<select id='f'><option>all</option><option>mgmt</option><option>data</option><option>eapol</option></select>"
-"<button onclick=\"api('/api/sniff?ch='+v('ch')+'&filter='+v('f')+'&pcap=1','POST')\">Sniff</button>"
-"<button onclick=\"api('/api/sniff_stop','POST')\">Stop sniff</button></div>"
-"<div class='row'><button onclick=\"api('/api/capture?bssid='+v('bssid')+'&ch='+v('ch'),'POST')\">Capture EAPOL</button>"
-"<button onclick=\"api('/api/capture_stop','POST')\">Stop capture</button></div>"
-"<div class='row'><select id='am'><option>deauth</option><option>disassoc</option><option>beacon</option><option>probe</option></select>"
-"Dur <input id='dur' value='10' size=4><button onclick=\"if(confirm('Only use on networks you own/have permission to test. Continue?'))api('/api/active?mode='+v('am')+'&ch='+v('ch')+'&bssid='+v('bssid')+'&dur='+v('dur'),'POST')\">Start active</button>"
-"<button onclick=\"api('/api/active_stop','POST')\">Stop active</button></div>"
-"<div class='row'><button onclick=\"api('/api/files')\">PCAP files</button> <span id='files'></span></div>"
-"<pre id='out'>ready</pre><script>"
-"function v(id){return document.getElementById(id).value} "
-"async function api(u,m='GET'){const r=await fetch(u,{method:m});const t=await r.text();document.getElementById('out').textContent=t; if(u.includes('/files')){try{const j=JSON.parse(t);document.getElementById('files').innerHTML=j.files.map(f=>` <a href='/api/download?name=${encodeURIComponent(f)}'>${f}</a>`).join('');}catch(e){}} return t;}"
+"<title>espghost-plus</title><style>"
+"body{font-family:system-ui,Arial;margin:12px;background:#111;color:#eee}button,input,select{margin:3px;padding:6px}"
+"pre{background:#1b1b1b;padding:10px;overflow:auto} .row{margin:8px 0;padding:10px;border:1px solid #333;border-radius:6px}"
+"table{width:100%;border-collapse:collapse} th,td{padding:6px;border-bottom:1px solid #333;text-align:left;font-size:13px}"
+"tr:hover{background:#1f1f1f;cursor:pointer} tr.sel{background:#243b2a} .muted{color:#aaa}"
+"</style></head><body>"
+"<h2>espghost-plus</h2><p class='muted'>For authorized security testing only.</p>"
+"<div class='row'><b>Status</b> <span id='status' class='muted'>loading...</span><br>"
+"<button onclick='refresh()'>Refresh</button><button onclick=\"api('/api/scan?ch=0','POST');setTimeout(refresh,1500)\">Scan (hop)</button>"
+"<button onclick=\"api('/api/scan_stop','POST');setTimeout(refresh,500)\">Stop scan</button></div>"
+"<div class='row'><b>Targets (tap to select)</b><div class='muted'>Selected: <span id='tsel'>none</span></div>"
+"<table><thead><tr><th>SSID</th><th>BSSID</th><th>CH</th><th>RSSI</th><th>Seen</th></tr></thead><tbody id='aps'><tr><td colspan=5 class='muted'>No scan results yet</td></tr></tbody></table></div>"
+"<div class='row'><b>Actions on selected target</b><br>"
+"Filter <select id='f'><option value='all'>all</option><option value='mgmt'>mgmt</option><option value='data'>data</option><option value='eapol'>eapol</option></select>"
+"<button onclick='doSniff()'>Sniff target ch</button><button onclick=\"api('/api/sniff_stop','POST');setTimeout(refresh,500)\">Stop sniff</button><br>"
+"<button onclick='doCapture()'>Capture EAPOL/PMKID</button><button onclick=\"api('/api/capture_stop','POST');setTimeout(refresh,500)\">Stop capture</button><br>"
+"<select id='am'><option>deauth</option><option>disassoc</option><option>beacon</option><option>probe</option></select>"
+"Dur(s) <input id='dur' value='10' size=4>"
+"<button onclick='doActive()'>Start active</button><button onclick=\"api('/api/active_stop','POST');setTimeout(refresh,500)\">Stop active</button></div>"
+"<div class='row'><b>PCAP files</b> <button onclick='loadFiles()'>Refresh files</button><div id='files' class='muted'></div></div>"
+"<pre id='out'>ready</pre>"
+"<script>"
+"let sel=null,aps=[];"
+"function v(id){return document.getElementById(id).value}"
+"function esc(s){return (s||'').replace(/[&<>]/g,c=>({ '&':'&amp;','<':'&lt;','>':'&gt;' }[c]))}"
+"async function api(u,m='GET'){const r=await fetch(u,{method:m});const t=await r.text();document.getElementById('out').textContent=t;return t;}"
+"function renderAps(){const tb=document.getElementById('aps'); if(!aps.length){tb.innerHTML='<tr><td colspan=5 class=muted>No scan results yet</td></tr>';return;}"
+"tb.innerHTML=aps.map((a,i)=>`<tr class='${sel&&sel.bssid===a.bssid?\"sel\":\"\"}' onclick='pick(${i})'><td>${esc(a.ssid||'(hidden)')}</td><td>${a.bssid}</td><td>${a.ch}</td><td>${a.rssi}</td><td>${a.seen||1}</td></tr>`).join('');"
+"document.getElementById('tsel').textContent=sel?`${sel.ssid||'(hidden)'} ${sel.bssid} (ch ${sel.ch})`:'none';}"
+"function pick(i){sel=aps[i]; renderAps();}"
+"async function refresh(){try{const s=JSON.parse(await (await fetch('/api/status')).text());"
+"document.getElementById('status').textContent=`mode=${s.mode} ch=${s.channel} scan=${s.scanning} sniff=${s.sniffing} cap=${s.capturing} active=${s.active} target=${s.target} eapol=${s.eapol} pmkid=${s.pmkid} pkts=${s.pcap_packets}`;"
+"const r=JSON.parse(await (await fetch('/api/scan_results')).text()); aps=r; if(sel){const m=aps.find(a=>a.bssid===sel.bssid); if(m) sel=m;} renderAps(); }catch(e){document.getElementById('out').textContent='refresh err '+e;}}"
+"function needSel(){if(!sel){alert('Select a target AP first'); return false;} return true;}"
+"async function doSniff(){if(!needSel())return; await api(`/api/sniff?ch=${sel.ch}&filter=${v('f')}&pcap=1`,'POST'); refresh();}"
+"async function doCapture(){if(!needSel())return; await api(`/api/capture?bssid=${encodeURIComponent(sel.bssid)}&ch=${sel.ch}`,'POST'); refresh();}"
+"async function doActive(){if(!needSel())return; if(!confirm(`Only use on networks you own/have permission to test.\\nTarget: ${sel.ssid} ${sel.bssid} ch ${sel.ch}`)) return;"
+"await api(`/api/active?mode=${v('am')}&ch=${sel.ch}&bssid=${encodeURIComponent(sel.bssid)}&dur=${v('dur')}`,'POST'); refresh();}"
+"async function loadFiles(){try{const j=JSON.parse(await (await fetch('/api/files')).text()); document.getElementById('files').innerHTML=j.files.length?j.files.map(f=>`<div><a href='/api/download?name=${encodeURIComponent(f)}'>${f}</a></div>`).join(''):'<div class=muted>none</div>';}catch(e){document.getElementById('files').textContent='err';}}"
+"refresh(); loadFiles(); setInterval(refresh,4000);"
 "</script></body></html>";
 
 static esp_err_t root_get(httpd_req_t *req) {
@@ -61,8 +84,22 @@ static esp_err_t scan_stop_post(httpd_req_t *req){ recon_stop(); return httpd_re
 static esp_err_t scan_results_get(httpd_req_t *req){
     ap_info_t list[MAX_AP_RESULTS]; size_t n=recon_get_results(list,MAX_AP_RESULTS);
     cJSON *arr=cJSON_CreateArray();
-    for(size_t i=0;i<n;i++){ char b[18]; bssid_to_str(list[i].bssid,b,sizeof(b)); cJSON *o=cJSON_CreateObject(); cJSON_AddStringToObject(o,"bssid",b); cJSON_AddStringToObject(o,"ssid",list[i].ssid); cJSON_AddNumberToObject(o,"ch",list[i].channel); cJSON_AddNumberToObject(o,"rssi",list[i].rssi); cJSON_AddNumberToObject(o,"auth",list[i].auth); cJSON_AddItemToArray(arr,o);} 
+    for(size_t i=0;i<n;i++){ char b[18]; bssid_to_str(list[i].bssid,b,sizeof(b)); cJSON *o=cJSON_CreateObject(); cJSON_AddStringToObject(o,"bssid",b); cJSON_AddStringToObject(o,"ssid",list[i].ssid); cJSON_AddNumberToObject(o,"ch",list[i].channel); cJSON_AddNumberToObject(o,"rssi",list[i].rssi); cJSON_AddNumberToObject(o,"auth",list[i].auth); cJSON_AddNumberToObject(o,"seen",list[i].seen); cJSON_AddItemToArray(arr,o);} 
     char *out=cJSON_PrintUnformatted(arr); httpd_resp_set_type(req,"application/json"); httpd_resp_sendstr(req,out); free(out); cJSON_Delete(arr); return ESP_OK;
+}
+
+static esp_err_t select_post(httpd_req_t *req){
+    char bssid[24]=""; qget(req,"bssid",bssid,sizeof(bssid));
+    uint8_t b[6]; if(!str_to_bssid(bssid,b)) return httpd_resp_send_err(req,400,"bad bssid");
+    ap_info_t list[MAX_AP_RESULTS]; size_t n=recon_get_results(list,MAX_AP_RESULTS);
+    for(size_t i=0;i<n;i++){
+        if(memcmp(list[i].bssid,b,6)==0){
+            app_state_t *s=app_state_get(); memcpy(s->target_bssid,b,6); s->has_target=true; s->channel=list[i].channel;
+            return httpd_resp_sendstr(req,"ok");
+        }
+    }
+    // allow selecting unknown target manually
+    app_state_t *s=app_state_get(); memcpy(s->target_bssid,b,6); s->has_target=true; return httpd_resp_sendstr(req,"ok");
 }
 
 static esp_err_t sniff_post(httpd_req_t *req){ char ch[8]="1", f[8]="all", pcap[4]="0"; qget(req,"ch",ch,sizeof(ch)); qget(req,"filter",f,sizeof(f)); qget(req,"pcap",pcap,sizeof(pcap));
@@ -115,6 +152,7 @@ static httpd_uri_t routes[] = {
     { .uri="/api/scan", .method=HTTP_POST, .handler=scan_post },
     { .uri="/api/scan_stop", .method=HTTP_POST, .handler=scan_stop_post },
     { .uri="/api/scan_results", .method=HTTP_GET, .handler=scan_results_get },
+    { .uri="/api/select", .method=HTTP_POST, .handler=select_post },
     { .uri="/api/sniff", .method=HTTP_POST, .handler=sniff_post },
     { .uri="/api/sniff_stop", .method=HTTP_POST, .handler=sniff_stop_post },
     { .uri="/api/capture", .method=HTTP_POST, .handler=capture_post },
@@ -127,7 +165,6 @@ static httpd_uri_t routes[] = {
 
 esp_err_t web_ui_start(void)
 {
-
     httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
     cfg.uri_match_fn = httpd_uri_match_wildcard;
     ESP_ERROR_CHECK(httpd_start(&s_server, &cfg));

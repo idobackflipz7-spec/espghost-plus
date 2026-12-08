@@ -17,20 +17,7 @@
 static const char *TAG = "web";
 static httpd_handle_t s_server;
 
-static bool uri_match(const char *ref, const char *uri, size_t len) {
-    // match path only (ignore query string)
-    size_t ref_len = strlen(ref);
-    size_t uri_len = strcspn(uri, "?");
-    if (len == 0) len = uri_len;
-    // wildcard support (e.g. /api/*) - simple prefix '*' handling
-    const char *star = strchr(ref, '*');
-    if (star) {
-        size_t prefix = (size_t)(star - ref);
-        if (uri_len < prefix) return false;
-        return strncmp(ref, uri, prefix) == 0;
-    }
-    return (ref_len == uri_len) && (strncmp(ref, uri, uri_len) == 0);
-}
+
 
 static const char *INDEX_HTML =
 "<!doctype html><html><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'>"
@@ -40,7 +27,7 @@ static const char *INDEX_HTML =
 "table{width:100%;border-collapse:collapse} th,td{padding:6px;border-bottom:1px solid #333;text-align:left;font-size:13px}"
 "tr:hover{background:#1f1f1f;cursor:pointer} tr.sel{background:#243b2a} .muted{color:#aaa}.ok{color:#7fd37f}.err{color:#ff8080}"
 "</style></head><body>"
-"<h2>espghost-plus</h2><p class='muted'>For authorized security testing only. Connect to AP <b>espghost-plus</b> and use this page.</p>"
+"<h2>espghost-plus <span class='muted' style='font-size:12px'>v0.2.0</span></h2><p class='muted'>For authorized security testing only. Connect to AP <b>espghost-plus</b> and use this page.</p>"
 "<div class='row'><b>Status</b> <span id='status' class='muted'>loading...</span><br>"
 "<button onclick='refresh()'>Refresh</button>"
 "<button onclick=\"act('/api/scan?ch=0','POST','Scan all channels started')\">Scan all (one-shot)</button>"
@@ -108,6 +95,7 @@ static esp_err_t status_get(httpd_req_t *req) {
     app_state_t *s = app_state_get();
     char b[18]="-"; if (s->has_target) bssid_to_str(s->target_bssid,b,sizeof(b));
     cJSON *r=cJSON_CreateObject();
+    cJSON_AddStringToObject(r,"version",APP_VERSION);
     cJSON_AddNumberToObject(r,"mode",s->mode); cJSON_AddNumberToObject(r,"channel",s->channel);
     cJSON_AddBoolToObject(r,"scanning",s->scanning); cJSON_AddBoolToObject(r,"sniffing",s->sniffing);
     cJSON_AddBoolToObject(r,"capturing",s->capturing); cJSON_AddBoolToObject(r,"active",s->active);
@@ -235,6 +223,17 @@ static httpd_uri_t routes[] = {
     { .uri="/api/download", .method=HTTP_GET, .handler=download_get },
 };
 
+static bool uri_match(const char *ref, const char *uri, size_t len) {
+    (void)len;
+    size_t ref_len = strlen(ref);
+    size_t path_len = strcspn(uri, "?");
+    if (path_len == ref_len && strncmp(ref, uri, ref_len) == 0) return true;
+    if (ref_len > 0 && ref[ref_len - 1] == '*') {
+        return (path_len >= ref_len - 1) && (strncmp(ref, uri, ref_len - 1) == 0);
+    }
+    return false;
+}
+
 esp_err_t web_ui_start(void)
 {
     httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
@@ -244,7 +243,7 @@ esp_err_t web_ui_start(void)
     ESP_ERROR_CHECK(httpd_start(&s_server, &cfg));
     for (size_t i=0;i<sizeof(routes)/sizeof(routes[0]);i++) httpd_register_uri_handler(s_server, &routes[i]);
     httpd_register_err_handler(s_server, HTTPD_404_NOT_FOUND, not_found_handler);
-    app_log("web ui ready http://192.168.4.1/ (AP ssid=espghost-plus)");
+    app_log("web ui ready %s http://192.168.4.1/ (AP ssid=espghost-plus)", APP_VERSION);
     ESP_LOGI(TAG, "web ui on http://192.168.4.1/ (AP: espghost-plus)");
     return ESP_OK;
 }

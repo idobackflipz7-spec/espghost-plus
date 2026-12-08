@@ -76,6 +76,9 @@ static void active_task(void *arg)
     const uint8_t bcast[6] = {0xff,0xff,0xff,0xff,0xff,0xff};
     TickType_t start = xTaskGetTickCount();
     uint32_t sent = 0;
+    const char *mname = (cfg.mode==ACT_DEAUTH)?"deauth":(cfg.mode==ACT_DISASSOC)?"disassoc":(cfg.mode==ACT_BEACON_SPAM)?"beacon":"probe";
+    char bs[18]="-"; if(cfg.has_bssid) bssid_to_str(cfg.bssid,bs,sizeof(bs));
+    app_log("active: start mode=%s ch=%u target=%s dur=%ds (authorized only)", mname, cfg.channel, bs, cfg.duration_sec);
     ESP_LOGW(TAG, "ACTIVE start mode=%d ch=%u duration=%ds (authorized testing only)", cfg.mode, cfg.channel, cfg.duration_sec);
 
     while (s_run) {
@@ -101,6 +104,7 @@ static void active_task(void *arg)
         } else break;
     }
 
+    app_log("active: stop sent=%u", (unsigned)sent);
     ESP_LOGW(TAG, "ACTIVE stop sent=%u", (unsigned)sent);
     s_run = false;
     app_state_get()->active = false;

@@ -114,8 +114,8 @@ static int cmd_sniff(int argc, char **argv)
     if (use_target) { uint8_t b[6]; if(!get_target(b,&ch)){ printf("no target selected. run: targets then select <id>\n"); return 1; } }
     if (ch==0) ch = app_state_get()->channel ? app_state_get()->channel : 1;
     esp_err_t err = sniffer_start(ch, f, pcap);
-    printf(err==ESP_OK?"sniffer started ch=%u\n":"sniffer err %s\n", err==ESP_OK?ch:0);
-    if (err!=ESP_OK) printf("err %s\n", esp_err_to_name(err));
+    if (err == ESP_OK) printf("sniffer started ch=%u\n", ch);
+    else printf("sniffer err %s\n", esp_err_to_name(err));
     return 0;
 }
 

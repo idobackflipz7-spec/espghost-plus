@@ -17,6 +17,7 @@
 #include "storage.h"
 #include "pcap.h"
 #include "karma.h"
+#include "ble_mgr.h"
 
 static const char *TAG = "web";
 static httpd_handle_t s_server;
@@ -51,12 +52,13 @@ static const char *INDEX_HTML =
 ".modebox{background:#0f1620;border:1px solid #22314a;border-radius:12px;padding:10px;margin-top:8px}"
 ".outopt{display:flex;gap:8px;align-items:flex-start;padding:6px 0}.outopt input{margin-top:3px}"
 ".stack{display:flex;flex-direction:column;gap:14px}"
+".tabs{display:flex;gap:8px;margin:8px 0 14px 0}.tab{padding:10px 16px;border-radius:12px;border:1px solid var(--line);background:#0f1520;color:var(--muted);cursor:pointer;font-weight:700}.tab.active{background:linear-gradient(135deg,var(--acc),#5b7cfa);color:white;border-color:transparent}"
 "</style></head><body><div class='wrap'>"
-"<div class='hdr'><div class='brand'><div class='logo'>G+</div><div><h1>espghost-plus <span class='sub'>v0.8.0</span></h1><div class='sub'>ESP32-C3 WiFi security toolkit &bull; for authorized testing only</div></div></div>"
+"<div class='hdr'><div class='brand'><div class='logo'>G+</div><div><h1>espghost-plus <span class='sub'>v0.9.0</span></h1><div class='sub'>ESP32-C3 WiFi security toolkit &bull; for authorized testing only</div></div></div>"
 "<div class='pill' id='conn'>connecting...</div></div>"
 "<div class='banner'>Use only on networks/devices you own or have explicit written permission to test. Active actions (deauth/disassoc/beacon/probe) can disrupt networks.</div>"
 
-"<div class='grid'><div class='stack'>"
+"<div class='tabs'><button class='tab active' id='tabWifi' onclick=\"showTab('wifi')\">WiFi</button><button class='tab' id='tabBle' onclick=\"showTab('ble')\">BLE</button></div>""<div id='wifiTab'>""<div class='grid'><div class='stack'>"
 "<div class='card'><h3><span class='dot'></span>Dashboard</h3>"
 "<div class='row'><button class='primary' onclick='refresh()'>Refresh</button><span class='muted small' id='lastUpd'>never</span></div>"
 "<div class='stat'>"
@@ -130,6 +132,26 @@ static const char *INDEX_HTML =
 "<div class='row'><button onclick='loadLog()'>Refresh log</button></div>"
 "<pre id='log' class='muted'>loading...</pre></div>"
 "</div></div>"
+"</div>"
+
+"<div id='bleTab' style='display:none'>"
+"<div class='grid'><div class='stack'>"
+"<div class='card'><h3><span class='dot'></span>BLE Scanner</h3>"
+"<div class='muted small'>Scan nearby BLE devices (advertisements). Shows name, MAC, RSSI. ESP32-C3 uses NimBLE.</div>"
+"<div class='row' style='margin-top:8px'><label>Duration</label><input id='bleDur' value='8' size='4'><span class='muted small'>sec (0 = continuous)</span>"
+"<button class='primary' onclick='bleScan()'>Start scan</button><button onclick=\"act('/api/ble_scan_stop','POST','BLE scan stop')\">Stop</button>"
+"<button class='ghost' onclick=\"act('/api/ble_clear','POST','BLE list cleared')\">Clear</button><button onclick='loadBle()'>Refresh</button></div>"
+"<div class='stat'><div class='kpi'><div class='k'>Scan</div><div class='v' id='bleScanState'>idle</div></div>"
+"<div class='kpi'><div class='k'>Devices found</div><div class='v' id='bleCount'>0</div></div></div>"
+"</div>"
+"<div class='card'><h3><span class='dot'></span>BLE Devices</h3>"
+"<div style='overflow:auto;margin-top:8px'><table><thead><tr><th>Name</th><th>Address</th><th>RSSI</th><th>Type</th><th>Seen</th></tr></thead>"
+"<tbody id='bleDevs'><tr><td colspan=5 class='muted'>No BLE devices yet. Press Start scan.</td></tr></tbody></table></div></div>"
+"</div><div class='stack'>"
+"<div class='card'><h3><span class='dot'></span>BLE Notes</h3>"
+"<div class='muted small'>Current BLE features: advertisement scanner. More BLE tools can be added (GATT browse/connect, beacon spam, Apple/Swift pair spam tests) on request.</div></div>"
+"</div></div>"
+"</div>"
 
 "<pre id='out' class='mono' style='margin-top:14px'>ready</pre>"
 "</div><script>"
@@ -137,6 +159,10 @@ static const char *INDEX_HTML =
 "const $=id=>document.getElementById(id);"
 "function v(id){return $(id).value}"
 "function esc(s){return (s||'').replace(/[&<>]/g,c=>({ '&':'&amp;','<':'&lt;','>':'&gt;' }[c]))}"
+"let currentTab='wifi';"
+"function showTab(name){currentTab=name; const w=name==='wifi'; $('wifiTab').style.display=w?'block':'none'; $('bleTab').style.display=w?'none':'block'; $('tabWifi').classList.toggle('active',w); $('tabBle').classList.toggle('active',!w); if(!w) loadBle();}"
+"async function bleScan(){try{const d=v('bleDur')||8; ui('BLE scan starting...'); await api('/api/ble_scan?dur='+encodeURIComponent(d),'POST'); ui('BLE scan started','ok'); setTimeout(loadBle,1000);}catch(e){ui('BLE scan err '+e,'err');}}"
+"async function loadBle(){try{const j=JSON.parse(await api('/api/ble_results')); $('bleScanState').textContent=j.scanning?'scanning':'idle'; $('bleCount').textContent=j.count||0; const tb=$('bleDevs'); const ds=j.devices||[]; if(!ds.length){tb.innerHTML='<tr><td colspan=5 class=muted>No BLE devices yet. Press Start scan.</td></tr>'; return;} tb.innerHTML=ds.map(d=>`<tr><td>${esc(d.name||'(unknown)')}</td><td class='mono'>${esc(d.addr)}</td><td>${d.rssi}</td><td>${d.type}</td><td>${d.seen}</td></tr>`).join(''); }catch(e){$('bleScanState').textContent='err';}}"
 "function ui(msg,cls){const o=$('out'); o.className='mono '+(cls||''); o.textContent=msg; }"
 "async function api(u,m='GET'){const r=await fetch(u,{method:m,cache:'no-store'});const t=await r.text(); if(!r.ok) throw new Error(t||r.status); return t;}"
 "async function act(u,m,msg){try{ui(msg+' ...'); const t=await api(u,m); ui(msg+': '+t,'ok'); await loadLog(); await refresh();}catch(e){ui('ERR '+msg+': '+e,'err'); await loadLog();}}"
@@ -175,7 +201,7 @@ static const char *INDEX_HTML =
 "async function loadPins(){if(!needSel())return; try{const j=JSON.parse(await api('/api/wps_pins?bssid='+encodeURIComponent(sel.bssid))); let out='Target: '+j.bssid+'\\nComputePIN (Zhao): '+j.compute_pin+'\\n\\nDerived:\\n'+(j.derived_pins||[]).join('\\n')+'\\n\\nCommon/default PINs:\\n'+(j.common_pins||[]).join('\\n'); out+='\\n\\nNote: test on your own equipment with reaver/bully/pixiewps as appropriate.'; $('pins').textContent=out; $('pins').classList.remove('muted');}catch(e){$('pins').textContent='pin err '+e;}}"
 "async function doKarmaStart(){const ch=v('kch')||1; const dur=v('kdur')||120; if(!confirm(`AUTHORIZED USE ONLY.\\n\\nStart Karma responder on ch ${ch} for ${dur}s?`)) return; await act(`/api/karma_start?ch=${encodeURIComponent(ch)}&dur=${encodeURIComponent(dur)}`,'POST','Karma start'); setTimeout(loadKarma,1500);}"
 "async function loadKarma(){try{const j=JSON.parse(await api('/api/karma_status')); let out='Probed SSIDs: '+j.count+' | frames sent: '+j.sent+'\\n\\n'; out += (j.ssids&&j.ssids.length)?j.ssids.map((s,i)=>`${i+1}. ${s}`).join('\\n'):'(none yet)'; $('karma').textContent=out; $('karma').classList.remove('muted');}catch(e){$('karma').textContent='karma err '+e;}}"
-"refresh(); loadFiles(); loadLog(); toggleActiveOpts(); setInterval(()=>{refresh(); loadLog();},5000);"
+"refresh(); loadFiles(); loadLog(); toggleActiveOpts(); setInterval(()=>{refresh(); loadLog(); if(currentTab==='ble') loadBle();},5000);"
 "</script></body></html>";
 
 static esp_err_t root_get(httpd_req_t *req) {
@@ -484,6 +510,42 @@ static esp_err_t karma_status_get(httpd_req_t *req){
     httpd_resp_sendstr(req,out); free(out); cJSON_Delete(o); return ESP_OK;
 }
 
+static esp_err_t ble_scan_post(httpd_req_t *req){
+    char dur[8]="8";
+    qget(req,"dur",dur,sizeof(dur));
+    int d = atoi(dur); if (d<=0) d=8; if (d>60) d=60;
+    app_log("web: ble scan start dur=%d", d);
+    esp_err_t err = ble_scan_start(d);
+    if (err!=ESP_OK) { app_log("web: ble scan failed: %s", esp_err_to_name(err)); return httpd_resp_sendstr(req,"err"); }
+    return httpd_resp_sendstr(req,"ok");
+}
+static esp_err_t ble_scan_stop_post(httpd_req_t *req){ app_log("web: ble scan stop"); ble_scan_stop(); return httpd_resp_sendstr(req,"ok"); }
+static esp_err_t ble_clear_post(httpd_req_t *req){ ble_clear_results(); return httpd_resp_sendstr(req,"ok"); }
+static esp_err_t ble_results_get(httpd_req_t *req){
+    ble_dev_t *list = calloc(40, sizeof(ble_dev_t));
+    if(!list) return httpd_resp_send_err(req,500,"oom");
+    size_t n = ble_get_results(list, 40);
+    cJSON *o=cJSON_CreateObject();
+    cJSON_AddBoolToObject(o,"scanning", ble_scan_is_running());
+    cJSON_AddNumberToObject(o,"count", (int)n);
+    cJSON *arr=cJSON_CreateArray();
+    for(size_t i=0;i<n;i++){
+        cJSON *it=cJSON_CreateObject();
+        cJSON_AddStringToObject(it,"addr", list[i].addr);
+        cJSON_AddStringToObject(it,"name", list[i].name);
+        cJSON_AddNumberToObject(it,"rssi", list[i].rssi);
+        cJSON_AddNumberToObject(it,"type", list[i].addr_type);
+        cJSON_AddNumberToObject(it,"seen", (int)list[i].seen);
+        cJSON_AddItemToArray(arr,it);
+    }
+    cJSON_AddItemToObject(o,"devices",arr);
+    char *out=cJSON_PrintUnformatted(o);
+    httpd_resp_set_type(req,"application/json");
+    httpd_resp_sendstr(req,out);
+    free(out); cJSON_Delete(o); free(list);
+    return ESP_OK;
+}
+
 static esp_err_t log_get(httpd_req_t *req){
     char *buf = calloc(1, 4096);
     if (!buf) return httpd_resp_send_err(req,500,"oom");
@@ -571,6 +633,13 @@ static httpd_uri_t routes[] = {
     { .uri="/api/karma_stop", .method=HTTP_POST, .handler=karma_stop_post },
     { .uri="/api/karma_stop", .method=HTTP_GET, .handler=karma_stop_post },
     { .uri="/api/karma_status", .method=HTTP_GET, .handler=karma_status_get },
+    { .uri="/api/ble_scan", .method=HTTP_POST, .handler=ble_scan_post },
+    { .uri="/api/ble_scan", .method=HTTP_GET, .handler=ble_scan_post },
+    { .uri="/api/ble_scan_stop", .method=HTTP_POST, .handler=ble_scan_stop_post },
+    { .uri="/api/ble_scan_stop", .method=HTTP_GET, .handler=ble_scan_stop_post },
+    { .uri="/api/ble_clear", .method=HTTP_POST, .handler=ble_clear_post },
+    { .uri="/api/ble_clear", .method=HTTP_GET, .handler=ble_clear_post },
+    { .uri="/api/ble_results", .method=HTTP_GET, .handler=ble_results_get },
     { .uri="/api/log", .method=HTTP_GET, .handler=log_get },
     { .uri="/api/storage", .method=HTTP_GET, .handler=storage_get },
     { .uri="/api/storage/clear", .method=HTTP_POST, .handler=storage_clear_post },

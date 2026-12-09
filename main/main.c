@@ -5,6 +5,7 @@
 #include "serial_cli.h"
 #include "pcap_stream.h"
 #include "storage.h"
+#include "ble_mgr.h"
 #include "app_log.h"
 #include "nvs_flash.h"
 #include "esp_event.h"
@@ -50,6 +51,9 @@ void app_main(void)
     ESP_ERROR_CHECK(wifi_mgr_init());
     ESP_ERROR_CHECK(web_ui_start());
     ESP_ERROR_CHECK(pcap_stream_start());
+    if (ble_mgr_init() != ESP_OK) {
+        app_log("ble: init failed (wifi features still available)");
+    }
     ESP_ERROR_CHECK(serial_cli_start());
     app_log("ready. AP=espghost-plus web=http://192.168.4.1/ stream=tcp:%d", PCAP_TCP_PORT);
 

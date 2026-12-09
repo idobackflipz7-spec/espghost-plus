@@ -284,7 +284,7 @@ static void spam_adv_once(const uint8_t *payload, size_t len, const char *name)
     struct ble_gap_adv_params advp;
     memset(&advp,0,sizeof(advp));
     advp.conn_mode = BLE_GAP_CONN_MODE_NON;
-    advp.disc_mode = BLE_GAP_DISC_MODE_NON;
+    advp.disc_mode = BLE_GAP_DISC_MODE_GEN;
     advp.itvl_min = 0x00A0; /* 100ms */
     advp.itvl_max = 0x00F0; /* 150ms */
 
@@ -296,11 +296,12 @@ static void spam_adv_once(const uint8_t *payload, size_t len, const char *name)
         app_log("ble: spam %s", s_spam_last_err);
         return;
     }
-    rc = ble_gap_adv_start(BLE_OWN_ADDR_RANDOM, NULL, 120 /* 120*10ms=1.2s */, &advp, NULL, NULL);
+    /* duration_ms: 0 = forever; we use short bursts and rotate payload/address */
+    rc = ble_gap_adv_start(BLE_OWN_ADDR_RANDOM, NULL, 1000, &advp, NULL, NULL);
     if (rc == 0) {
         s_spam_sent++;
         s_spam_last_rc = 0;
-        if ((s_spam_sent % 25) == 1) snprintf(s_spam_last_err, sizeof(s_spam_last_err), "ok sent=%d", s_spam_sent);
+        if ((s_spam_sent % 10) == 1) snprintf(s_spam_last_err, sizeof(s_spam_last_err), "ok sent=%d", s_spam_sent);
     } else {
         s_spam_last_rc = rc;
         snprintf(s_spam_last_err, sizeof(s_spam_last_err), "adv_start rc=%d", rc);
@@ -403,8 +404,8 @@ static void spam_task(void *arg)
             if (rc != 0) { s_spam_last_rc = rc; snprintf(s_spam_last_err,sizeof(s_spam_last_err),"set_rnd rc=%d",rc); app_log("ble: spam %s", s_spam_last_err); }
         }
         spam_adv_once(buf,len,nm);
-        /* wait for adv duration to elapse / let it air */
-        vTaskDelay(pdMS_TO_TICKS(1400));
+        /* let the burst air */
+        vTaskDelay(pdMS_TO_TICKS(1100));
     }
     ble_gap_adv_stop();
     s_spam_running = false;
@@ -416,6 +417,7 @@ static void spam_task(void *arg)
 esp_err_t ble_spam_start(int mode, int duration_sec)
 {
     if (!s_inited) { esp_err_t e = ble_mgr_init(); if (e!=ESP_OK) return e; }
+    if (!ble_wait_synced(3000)) { app_log("ble: spam start blocked (host not synced)"); return ESP_ERR_INVALID_STATE; }
     if (s_spam_running) return ESP_OK;
     if (mode <= BLE_SPAM_OFF || mode > BLE_SPAM_ALL) mode = BLE_SPAM_NAMEFLOOD;
     if (duration_sec < 0) duration_sec = 0;
@@ -423,6 +425,8 @@ esp_err_t ble_spam_start(int mode, int duration_sec)
     s_spam_mode = mode;
     s_spam_duration = duration_sec;
     s_spam_sent = 0;
+    s_spam_last_rc = 0;
+    s_spam_last_err[0] = 0;
     s_spam_running = true;
     if (xTaskCreate(spam_task, "ble_spam", 4096, NULL, 5, &s_spam_task) != pdPASS) { s_spam_running=false; return ESP_FAIL; }
     app_log("ble: spam start mode=%d dur=%d", mode, duration_sec);
@@ -483,12 +487,23 @@ static void on_sync(void)
         app_log("ble: addr setup failed rc=%d", rc);
     }
     s_host_synced = true;
+    app_log("ble: host synced");
 }
 
 static void on_reset(int reason)
 {
     app_log("ble: host reset reason=%d", reason);
     s_host_synced = false;
+}
+
+static bool ble_wait_synced(int timeout_ms)
+{
+    int waited = 0;
+    while (!s_host_synced && waited < timeout_ms) {
+        vTaskDelay(pdMS_TO_TICKS(50));
+        waited += 50;
+    }
+    return s_host_synced;
 }
 
 esp_err_t ble_mgr_init(void)

@@ -506,16 +506,6 @@ static void on_reset(int reason)
     s_host_synced = false;
 }
 
-static bool ble_wait_synced(int timeout_ms)
-{
-    int waited = 0;
-    while (!s_host_synced && waited < timeout_ms) {
-        vTaskDelay(pdMS_TO_TICKS(50));
-        waited += 50;
-    }
-    return s_host_synced;
-}
-
 esp_err_t ble_mgr_init(void)
 {
     if (s_inited) return ESP_OK;

@@ -10,6 +10,7 @@ idf_component_register(
         "pcap_stream.c"
         "karma.c"
         "ble_mgr.c"
+        "clone_ap.c"
         "web_ui.c"
         "serial_cli.c"
         "storage.c"

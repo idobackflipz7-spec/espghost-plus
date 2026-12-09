@@ -275,34 +275,36 @@ static void make_random_addr(uint8_t addr[6]){
     addr[5] |= 0xC0; /* random static address: top two bits 11 */
 }
 
+static int s_spam_last_rc = 0;
+static char s_spam_last_err[64] = "";
+
 static void spam_adv_once(const uint8_t *payload, size_t len, const char *name)
 {
     (void)name;
     struct ble_gap_adv_params advp;
     memset(&advp,0,sizeof(advp));
     advp.conn_mode = BLE_GAP_CONN_MODE_NON;
-    advp.disc_mode = BLE_GAP_DISC_MODE_GEN;
-    advp.itvl_min = 0x00A0;
-    advp.itvl_max = 0x00F0;
+    advp.disc_mode = BLE_GAP_DISC_MODE_NON;
+    advp.itvl_min = 0x00A0; /* 100ms */
+    advp.itvl_max = 0x00F0; /* 150ms */
 
-    uint8_t rnd[6];
-    make_random_addr(rnd);
     ble_gap_adv_stop();
-    int rc = ble_hs_id_set_rnd(rnd);
+    int rc = ble_gap_adv_set_data(payload, (int)len);
     if (rc != 0) {
-        static int lrc = 999; if (lrc != rc) { app_log("ble: spam set_rnd rc=%d", rc); lrc = rc; }
-        /* continue; on some stacks address may already be acceptable */
-    }
-    rc = ble_gap_adv_set_data(payload, (int)len);
-    if (rc != 0) {
-        static int lrc = 999; if (lrc != rc) { app_log("ble: spam set_data rc=%d len=%d", rc, (int)len); lrc = rc; }
+        s_spam_last_rc = rc;
+        snprintf(s_spam_last_err, sizeof(s_spam_last_err), "set_data rc=%d len=%d", rc, (int)len);
+        app_log("ble: spam %s", s_spam_last_err);
         return;
     }
-    rc = ble_gap_adv_start(BLE_OWN_ADDR_RANDOM, NULL, BLE_HS_FOREVER, &advp, NULL, NULL);
+    rc = ble_gap_adv_start(BLE_OWN_ADDR_RANDOM, NULL, 120 /* 120*10ms=1.2s */, &advp, NULL, NULL);
     if (rc == 0) {
         s_spam_sent++;
+        s_spam_last_rc = 0;
+        if ((s_spam_sent % 25) == 1) snprintf(s_spam_last_err, sizeof(s_spam_last_err), "ok sent=%d", s_spam_sent);
     } else {
-        static int lrc = 999; if (lrc != rc) { app_log("ble: spam adv_start rc=%d", rc); lrc = rc; }
+        s_spam_last_rc = rc;
+        snprintf(s_spam_last_err, sizeof(s_spam_last_err), "adv_start rc=%d", rc);
+        app_log("ble: spam %s", s_spam_last_err);
     }
 }
 
@@ -371,7 +373,16 @@ static void spam_task(void *arg)
     (void)arg;
     int64_t end_us = (s_spam_duration <= 0) ? INT64_MAX : (esp_timer_get_time() + (int64_t)s_spam_duration * 1000000LL);
     static const char *names[] = {"AirPods","JBL Flip","Sony WH","Bose QC","Pixel Buds","Galaxy Buds","FreeBuds","ESP32","TV","Speaker","Headphones"};
-    if (s_scanning) ble_scan_stop();
+    if (s_scanning) {
+        app_log("ble: stopping scan for spam");
+        ble_scan_stop();
+        vTaskDelay(pdMS_TO_TICKS(200));
+    }
+    /* ensure we have a usable random address for advertising */
+    uint8_t rnd[6]; make_random_addr(rnd);
+    int rc = ble_hs_id_set_rnd(rnd);
+    if (rc != 0) app_log("ble: spam initial set_rnd rc=%d", rc);
+
     while (s_spam_running && esp_timer_get_time() < end_us) {
         uint8_t buf[31]; size_t len=0;
         int mode = s_spam_mode;
@@ -384,10 +395,16 @@ static void spam_task(void *arg)
             case BLE_SPAM_NAMEFLOOD: default: len = build_name_adv(buf,sizeof(buf),nm); break;
         }
         if (len > 31) len = 31;
+        /* rotate random address occasionally so devices appear as distinct */
+        if ((s_spam_sent % 10) == 0) {
+            make_random_addr(rnd);
+            ble_gap_adv_stop();
+            rc = ble_hs_id_set_rnd(rnd);
+            if (rc != 0) { s_spam_last_rc = rc; snprintf(s_spam_last_err,sizeof(s_spam_last_err),"set_rnd rc=%d",rc); app_log("ble: spam %s", s_spam_last_err); }
+        }
         spam_adv_once(buf,len,nm);
-        vTaskDelay(pdMS_TO_TICKS(100)); /* keep adv on air briefly */
-        ble_gap_adv_stop();
-        vTaskDelay(pdMS_TO_TICKS(20));
+        /* wait for adv duration to elapse / let it air */
+        vTaskDelay(pdMS_TO_TICKS(1400));
     }
     ble_gap_adv_stop();
     s_spam_running = false;
@@ -420,6 +437,7 @@ esp_err_t ble_spam_stop(void)
 }
 bool ble_spam_is_running(void){ return s_spam_running; }
 int ble_spam_sent(void){ return s_spam_sent; }
+const char *ble_spam_last_error(void){ return s_spam_last_err; }
 const char *ble_spam_mode_name(int mode){
     switch(mode){case BLE_SPAM_APPLE:return "apple";case BLE_SPAM_SAMSUNG:return "samsung";case BLE_SPAM_GOOGLE:return "google/swiftpair";case BLE_SPAM_NAMEFLOOD:return "nameflood";case BLE_SPAM_ALL:return "all";default:return "off";}
 }

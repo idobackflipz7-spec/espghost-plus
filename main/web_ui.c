@@ -188,7 +188,7 @@ static const char *INDEX_HTML =
 "async function doGatt(){const addr=v('gattAddr'); if(!addr){ui('Select or enter BLE address','err'); return;} const t=v('gattType')||0; try{ui('GATT browse starting...'); const r=await api(`/api/ble_gatt?addr=${encodeURIComponent(addr)}&addr_type=${encodeURIComponent(t)}`,'POST'); ui('GATT browse: '+r,'ok'); setTimeout(loadGatt,1200);}catch(e){ui('GATT err '+e,'err');}}"
 "async function loadGatt(){try{const j=JSON.parse(await api('/api/ble_gatt_status')); $('gattOut').textContent=(j.result||'').trim()||'No GATT browse yet.'; $('gattOut').className='mono'+((j.result&&j.result.trim())?'':' muted');}catch(e){}}"
 "async function doBleSpam(){const m=v('spamMode')||4; const d=v('spamDur')||10; if(!confirm(`AUTHORIZED USE ONLY.\\n\\nStart BLE spam mode ${m} for ${d}s?`)) return; await act(`/api/ble_spam?mode=${encodeURIComponent(m)}&dur=${encodeURIComponent(d)}`,'POST','BLE spam start'); setTimeout(loadSpam,1000);}"
-"async function loadSpam(){try{const j=JSON.parse(await api('/api/ble_spam_status')); $('spamStatus').textContent=(j.running?('running, sent='+j.sent):('idle, last sent='+j.sent));}catch(e){}}"
+"async function loadSpam(){try{const j=JSON.parse(await api('/api/ble_spam_status')); $('spamStatus').textContent=(j.running?('running, sent='+j.sent):('idle, last sent='+j.sent)) + (j.last?(' | '+j.last):'');}catch(e){}}"
 "function ui(msg,cls){const o=$('out'); o.className='mono '+(cls||''); o.textContent=msg; }"
 "async function api(u,m='GET'){const r=await fetch(u,{method:m,cache:'no-store'});const t=await r.text(); if(!r.ok) throw new Error(t||r.status); return t;}"
 "async function act(u,m,msg){try{ui(msg+' ...'); const t=await api(u,m); ui(msg+': '+t,'ok'); await loadLog(); await refresh();}catch(e){ui('ERR '+msg+': '+e,'err'); await loadLog();}}"
@@ -652,6 +652,7 @@ static esp_err_t ble_spam_status_get(httpd_req_t *req){
     cJSON *o=cJSON_CreateObject();
     cJSON_AddBoolToObject(o,"running", ble_spam_is_running());
     cJSON_AddNumberToObject(o,"sent", ble_spam_sent());
+    cJSON_AddStringToObject(o,"last", ble_spam_last_error());
     char *out=cJSON_PrintUnformatted(o);
     httpd_resp_set_type(req,"application/json"); httpd_resp_sendstr(req,out); free(out); cJSON_Delete(o); return ESP_OK;
 }

@@ -38,4 +38,5 @@ esp_err_t ble_spam_start(int mode, int duration_sec);
 esp_err_t ble_spam_stop(void);
 bool ble_spam_is_running(void);
 int ble_spam_sent(void);
+const char *ble_spam_last_error(void);
 const char *ble_spam_mode_name(int mode);

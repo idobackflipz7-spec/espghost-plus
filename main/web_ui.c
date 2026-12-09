@@ -19,6 +19,8 @@
 #include "karma.h"
 #include "ble_mgr.h"
 #include "clone_ap.h"
+#include "lwip/sockets.h"
+#include "lwip/inet.h"
 
 static const char *TAG = "web";
 static httpd_handle_t s_server;
@@ -724,9 +726,19 @@ static esp_err_t clone_start_post(httpd_req_t *req){
     qget(req,"ssid",ssid,sizeof(ssid));
     qget(req,"ch",chs,sizeof(chs));
     if(!ssid[0]) {
-        /* default to selected target ssid */
+        /* default to selected target ssid from recon results */
         app_state_t *st = app_state_get();
-        if (st->has_target && st->target_ssid[0]) strncpy(ssid, st->target_ssid, sizeof(ssid)-1);
+        if (st->has_target) {
+            ap_info_t *aps = NULL; size_t n = 0;
+            if (recon_get_results(&aps, &n) == ESP_OK && aps) {
+                for (size_t i=0;i<n;i++) {
+                    if (memcmp(aps[i].bssid, st->target_bssid, 6) == 0 && aps[i].ssid[0]) {
+                        strncpy(ssid, aps[i].ssid, sizeof(ssid)-1);
+                        break;
+                    }
+                }
+            }
+        }
     }
     if(!ssid[0]) return httpd_resp_send_err(req,400,"ssid required");
     int ch = atoi(chs); if(ch<1||ch>13) ch=1;

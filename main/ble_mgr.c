@@ -288,7 +288,7 @@ static void spam_adv_once(const uint8_t *payload, size_t len, const char *name)
     ble_hs_id_set_rnd(addr.val); /* best-effort */
 
     ble_gap_adv_stop();
-    int rc = ble_gap_adv_set_fields_raw(payload, (uint8_t)len);
+    int rc = ble_gap_adv_set_data(payload, (int)len);
     if (rc != 0) { return; }
     rc = ble_gap_adv_start(BLE_OWN_ADDR_RANDOM, NULL, 120, &advp, NULL, NULL);
     if (rc == 0) {
@@ -369,7 +369,8 @@ esp_err_t ble_spam_start(int mode, int duration_sec)
     if (!s_inited) { esp_err_t e = ble_mgr_init(); if (e!=ESP_OK) return e; }
     if (s_spam_running) return ESP_OK;
     if (mode <= BLE_SPAM_OFF || mode > BLE_SPAM_ALL) mode = BLE_SPAM_NAMEFLOOD;
-    if (duration_sec < 0) duration_sec = 0; if (duration_sec > 300) duration_sec = 300;
+    if (duration_sec < 0) duration_sec = 0;
+    if (duration_sec > 300) duration_sec = 300;
     s_spam_mode = mode;
     s_spam_duration = duration_sec;
     s_spam_sent = 0;

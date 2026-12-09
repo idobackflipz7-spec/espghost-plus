@@ -137,19 +137,38 @@ static const char *INDEX_HTML =
 "<div id='bleTab' style='display:none'>"
 "<div class='grid'><div class='stack'>"
 "<div class='card'><h3><span class='dot'></span>BLE Scanner</h3>"
-"<div class='muted small'>Scan nearby BLE devices (advertisements). Shows name, MAC, RSSI. ESP32-C3 uses NimBLE.</div>"
-"<div class='row' style='margin-top:8px'><label>Duration</label><input id='bleDur' value='8' size='4'><span class='muted small'>sec (0 = continuous)</span>"
+"<div class='muted small'>Scan nearby BLE advertisements. Filter by name/MAC/RSSI, export results, browse GATT, or run spam tests (authorized labs only).</div>"
+"<div class='row' style='margin-top:8px'><label>Duration</label><input id='bleDur' value='8' size='4'><span class='muted small'>sec</span>"
 "<button class='primary' onclick='bleScan()'>Start scan</button><button onclick=\"act('/api/ble_scan_stop','POST','BLE scan stop')\">Stop</button>"
 "<button class='ghost' onclick=\"act('/api/ble_clear','POST','BLE list cleared')\">Clear</button><button onclick='loadBle()'>Refresh</button></div>"
+"<div class='row' style='margin-top:8px'><label>Name filter</label><input id='bleName' placeholder='e.g. AirPods' oninput='loadBle()'>"
+"<label>Addr filter</label><input id='bleAddr' placeholder='aa:bb' size='10' oninput='loadBle()'>"
+"<label>RSSI &ge;</label><input id='bleRssi' value='-127' size='5' oninput='loadBle()'></div>"
+"<div class='row' style='margin-top:8px'><button onclick='bleExport(\"json\")'>Export JSON</button><button onclick='bleExport(\"csv\")'>Export CSV</button></div>"
 "<div class='stat'><div class='kpi'><div class='k'>Scan</div><div class='v' id='bleScanState'>idle</div></div>"
-"<div class='kpi'><div class='k'>Devices found</div><div class='v' id='bleCount'>0</div></div></div>"
+"<div class='kpi'><div class='k'>Devices found</div><div class='v' id='bleCount'>0</div></div>"
+"<div class='kpi'><div class='k'>Selected</div><div class='v mono' id='bleSel' style='font-size:12px'>-</div></div></div>"
 "</div>"
 "<div class='card'><h3><span class='dot'></span>BLE Devices</h3>"
 "<div style='overflow:auto;margin-top:8px'><table><thead><tr><th>Name</th><th>Address</th><th>RSSI</th><th>Type</th><th>Seen</th></tr></thead>"
 "<tbody id='bleDevs'><tr><td colspan=5 class='muted'>No BLE devices yet. Press Start scan.</td></tr></tbody></table></div></div>"
 "</div><div class='stack'>"
+"<div class='card'><h3><span class='dot'></span>GATT Browse / Connect</h3>"
+"<div class='muted small'>Connect to selected device and enumerate services/characteristics (best-effort; public/random addr inferred as public by default, type editable).</div>"
+"<div class='row' style='margin-top:8px'><label>Addr</label><input id='gattAddr' placeholder='aa:bb:cc:dd:ee:ff' class='mono' style='min-width:170px'><label>Type</label><input id='gattType' value='0' size='3'>"
+"<button class='primary' onclick='doGatt()'>Browse GATT</button><button onclick=\"act('/api/ble_gatt_disconnect','POST','GATT disconnect')\">Disconnect</button><button onclick='loadGatt()'>Refresh</button></div>"
+"<div class='muted small' style='margin-top:4px'>Type: 0=public,1=random (from scan). Connection may fail for non-connectable devices.</div>"
+"<pre id='gattOut' class='mono muted'>No GATT browse yet.</pre></div>"
+
+"<div class='card'><h3><span class='dot'></span>BLE Spam (authorized only)</h3>"
+"<div class='muted small'>Sends BLE advertisement bursts for testing. Use only in authorized lab environments.</div>"
+"<div class='row' style='margin-top:8px'><label>Mode</label><select id='spamMode'><option value='1'>Apple</option><option value='2'>Samsung</option><option value='3'>Google/SwiftPair</option><option value='4' selected>Name flood</option><option value='5'>All (rotate)</option></select>"
+"<label>Dur(s)</label><input id='spamDur' value='10' size='4'>"
+"<button class='danger' onclick='doBleSpam()'>Start spam</button><button onclick=\"act('/api/ble_spam_stop','POST','BLE spam stop')\">Stop</button><button onclick='loadSpam()'>Status</button></div>"
+"<div class='muted small' style='margin-top:6px'>Status: <span id='spamStatus'>idle</span></div></div>"
+
 "<div class='card'><h3><span class='dot'></span>BLE Notes</h3>"
-"<div class='muted small'>Current BLE features: advertisement scanner. More BLE tools can be added (GATT browse/connect, beacon spam, Apple/Swift pair spam tests) on request.</div></div>"
+"<div class='muted small'>Features: scan/filter/export (JSON/CSV), GATT browse/connect, BLE advertisement spam modes. ESP32-C3 uses a single 2.4GHz radio; heavy BLE/WiFi activity may impact responsiveness.</div></div>"
 "</div></div>"
 "</div>"
 
@@ -159,10 +178,17 @@ static const char *INDEX_HTML =
 "const $=id=>document.getElementById(id);"
 "function v(id){return $(id).value}"
 "function esc(s){return (s||'').replace(/[&<>]/g,c=>({ '&':'&amp;','<':'&lt;','>':'&gt;' }[c]))}"
-"let currentTab='wifi';"
-"function showTab(name){currentTab=name; const w=name==='wifi'; $('wifiTab').style.display=w?'block':'none'; $('bleTab').style.display=w?'none':'block'; $('tabWifi').classList.toggle('active',w); $('tabBle').classList.toggle('active',!w); if(!w) loadBle();}"
+"let currentTab='wifi', bleSel=null;"
+"function showTab(name){currentTab=name; const w=name==='wifi'; $('wifiTab').style.display=w?'block':'none'; $('bleTab').style.display=w?'none':'block'; $('tabWifi').classList.toggle('active',w); $('tabBle').classList.toggle('active',!w); if(!w){loadBle(); loadGatt(); loadSpam();}}"
+"function bleQs(){const n=encodeURIComponent(v('bleName')||''); const a=encodeURIComponent(v('bleAddr')||''); const r=encodeURIComponent(v('bleRssi')||'-127'); return `name=${n}&addr=${a}&rssi_min=${r}`;}"
 "async function bleScan(){try{const d=v('bleDur')||8; ui('BLE scan starting...'); await api('/api/ble_scan?dur='+encodeURIComponent(d),'POST'); ui('BLE scan started','ok'); setTimeout(loadBle,1000);}catch(e){ui('BLE scan err '+e,'err');}}"
-"async function loadBle(){try{const j=JSON.parse(await api('/api/ble_results')); $('bleScanState').textContent=j.scanning?'scanning':'idle'; $('bleCount').textContent=j.count||0; const tb=$('bleDevs'); const ds=j.devices||[]; if(!ds.length){tb.innerHTML='<tr><td colspan=5 class=muted>No BLE devices yet. Press Start scan.</td></tr>'; return;} tb.innerHTML=ds.map(d=>`<tr><td>${esc(d.name||'(unknown)')}</td><td class='mono'>${esc(d.addr)}</td><td>${d.rssi}</td><td>${d.type}</td><td>${d.seen}</td></tr>`).join(''); }catch(e){$('bleScanState').textContent='err';}}"
+"async function loadBle(){try{const j=JSON.parse(await api('/api/ble_results?'+bleQs())); $('bleScanState').textContent=j.scanning?'scanning':'idle'; $('bleCount').textContent=j.count||0; const tb=$('bleDevs'); const ds=j.devices||[]; if(!ds.length){tb.innerHTML='<tr><td colspan=5 class=muted>No BLE devices match. Start scan / adjust filters.</td></tr>'; return;} tb.innerHTML=ds.map((d,i)=>`<tr onclick='pickBle(${i})' style='cursor:pointer'><td>${esc(d.name||'(unknown)')}</td><td class='mono'>${esc(d.addr)}</td><td>${d.rssi}</td><td>${d.type}</td><td>${d.seen}</td></tr>`).join(''); window._bleDevs=ds;}catch(e){$('bleScanState').textContent='err';}}"
+"function pickBle(i){const d=(window._bleDevs||[])[i]; if(!d) return; bleSel=d; $('bleSel').textContent=d.name+' '+d.addr; $('gattAddr').value=d.addr; $('gattType').value=d.type||0; ui('BLE selected: '+d.name+' '+d.addr,'ok');}"
+"function bleExport(fmt){window.open('/api/ble_export?fmt='+encodeURIComponent(fmt)+'&'+bleQs(),'_blank');}"
+"async function doGatt(){const addr=v('gattAddr'); if(!addr){ui('Select or enter BLE address','err'); return;} const t=v('gattType')||0; try{ui('GATT browse starting...'); const r=await api(`/api/ble_gatt?addr=${encodeURIComponent(addr)}&addr_type=${encodeURIComponent(t)}`,'POST'); ui('GATT browse: '+r,'ok'); setTimeout(loadGatt,1200);}catch(e){ui('GATT err '+e,'err');}}"
+"async function loadGatt(){try{const j=JSON.parse(await api('/api/ble_gatt_status')); $('gattOut').textContent=(j.result||'').trim()||'No GATT browse yet.'; $('gattOut').className='mono'+((j.result&&j.result.trim())?'':' muted');}catch(e){}}"
+"async function doBleSpam(){const m=v('spamMode')||4; const d=v('spamDur')||10; if(!confirm(`AUTHORIZED USE ONLY.\\n\\nStart BLE spam mode ${m} for ${d}s?`)) return; await act(`/api/ble_spam?mode=${encodeURIComponent(m)}&dur=${encodeURIComponent(d)}`,'POST','BLE spam start'); setTimeout(loadSpam,1000);}"
+"async function loadSpam(){try{const j=JSON.parse(await api('/api/ble_spam_status')); $('spamStatus').textContent=(j.running?('running, sent='+j.sent):('idle, last sent='+j.sent));}catch(e){}}"
 "function ui(msg,cls){const o=$('out'); o.className='mono '+(cls||''); o.textContent=msg; }"
 "async function api(u,m='GET'){const r=await fetch(u,{method:m,cache:'no-store'});const t=await r.text(); if(!r.ok) throw new Error(t||r.status); return t;}"
 "async function act(u,m,msg){try{ui(msg+' ...'); const t=await api(u,m); ui(msg+': '+t,'ok'); await loadLog(); await refresh();}catch(e){ui('ERR '+msg+': '+e,'err'); await loadLog();}}"
@@ -201,7 +227,7 @@ static const char *INDEX_HTML =
 "async function loadPins(){if(!needSel())return; try{const j=JSON.parse(await api('/api/wps_pins?bssid='+encodeURIComponent(sel.bssid))); let out='Target: '+j.bssid+'\\nComputePIN (Zhao): '+j.compute_pin+'\\n\\nDerived:\\n'+(j.derived_pins||[]).join('\\n')+'\\n\\nCommon/default PINs:\\n'+(j.common_pins||[]).join('\\n'); out+='\\n\\nNote: test on your own equipment with reaver/bully/pixiewps as appropriate.'; $('pins').textContent=out; $('pins').classList.remove('muted');}catch(e){$('pins').textContent='pin err '+e;}}"
 "async function doKarmaStart(){const ch=v('kch')||1; const dur=v('kdur')||120; if(!confirm(`AUTHORIZED USE ONLY.\\n\\nStart Karma responder on ch ${ch} for ${dur}s?`)) return; await act(`/api/karma_start?ch=${encodeURIComponent(ch)}&dur=${encodeURIComponent(dur)}`,'POST','Karma start'); setTimeout(loadKarma,1500);}"
 "async function loadKarma(){try{const j=JSON.parse(await api('/api/karma_status')); let out='Probed SSIDs: '+j.count+' | frames sent: '+j.sent+'\\n\\n'; out += (j.ssids&&j.ssids.length)?j.ssids.map((s,i)=>`${i+1}. ${s}`).join('\\n'):'(none yet)'; $('karma').textContent=out; $('karma').classList.remove('muted');}catch(e){$('karma').textContent='karma err '+e;}}"
-"refresh(); loadFiles(); loadLog(); toggleActiveOpts(); setInterval(()=>{refresh(); loadLog(); if(currentTab==='ble') loadBle();},5000);"
+"refresh(); loadFiles(); loadLog(); toggleActiveOpts(); setInterval(()=>{refresh(); loadLog(); if(currentTab==='ble'){loadBle(); loadGatt(); loadSpam();}},5000);"
 "</script></body></html>";
 
 static esp_err_t root_get(httpd_req_t *req) {
@@ -522,9 +548,14 @@ static esp_err_t ble_scan_post(httpd_req_t *req){
 static esp_err_t ble_scan_stop_post(httpd_req_t *req){ app_log("web: ble scan stop"); ble_scan_stop(); return httpd_resp_sendstr(req,"ok"); }
 static esp_err_t ble_clear_post(httpd_req_t *req){ ble_clear_results(); return httpd_resp_sendstr(req,"ok"); }
 static esp_err_t ble_results_get(httpd_req_t *req){
-    ble_dev_t *list = calloc(40, sizeof(ble_dev_t));
+    char namef[33]="", addrf[24]="", rssi_s[8]="-127";
+    qget(req,"name",namef,sizeof(namef));
+    qget(req,"addr",addrf,sizeof(addrf));
+    qget(req,"rssi_min",rssi_s,sizeof(rssi_s));
+    int rssi_min = atoi(rssi_s);
+    ble_dev_t *list = calloc(60, sizeof(ble_dev_t));
     if(!list) return httpd_resp_send_err(req,500,"oom");
-    size_t n = ble_get_results(list, 40);
+    size_t n = ble_get_results(list, 60, namef[0]?namef:NULL, addrf[0]?addrf:NULL, rssi_min);
     cJSON *o=cJSON_CreateObject();
     cJSON_AddBoolToObject(o,"scanning", ble_scan_is_running());
     cJSON_AddNumberToObject(o,"count", (int)n);
@@ -544,6 +575,85 @@ static esp_err_t ble_results_get(httpd_req_t *req){
     httpd_resp_sendstr(req,out);
     free(out); cJSON_Delete(o); free(list);
     return ESP_OK;
+}
+static esp_err_t ble_export_get(httpd_req_t *req){
+    char fmt[8]="json", namef[33]="", addrf[24]="", rssi_s[8]="-127";
+    qget(req,"fmt",fmt,sizeof(fmt));
+    qget(req,"name",namef,sizeof(namef));
+    qget(req,"addr",addrf,sizeof(addrf));
+    qget(req,"rssi_min",rssi_s,sizeof(rssi_s));
+    int rssi_min = atoi(rssi_s);
+    ble_dev_t *list = calloc(60, sizeof(ble_dev_t));
+    if(!list) return httpd_resp_send_err(req,500,"oom");
+    size_t n = ble_get_results(list, 60, namef[0]?namef:NULL, addrf[0]?addrf:NULL, rssi_min);
+    if (strcmp(fmt,"csv")==0) {
+        httpd_resp_set_type(req,"text/csv");
+        httpd_resp_set_hdr(req,"Content-Disposition","attachment; filename=ble_scan.csv");
+        httpd_resp_sendstr_chunk(req,"name,addr,rssi,type,seen\n");
+        char line[160];
+        for(size_t i=0;i<n;i++){
+            snprintf(line,sizeof(line),"\"%s\",%s,%d,%u,%u\n", list[i].name, list[i].addr, (int)list[i].rssi, (unsigned)list[i].addr_type, (unsigned)list[i].seen);
+            httpd_resp_sendstr_chunk(req,line);
+        }
+        httpd_resp_sendstr_chunk(req,NULL);
+    } else {
+        cJSON *arr=cJSON_CreateArray();
+        for(size_t i=0;i<n;i++){
+            cJSON *it=cJSON_CreateObject();
+            cJSON_AddStringToObject(it,"name",list[i].name);
+            cJSON_AddStringToObject(it,"addr",list[i].addr);
+            cJSON_AddNumberToObject(it,"rssi",list[i].rssi);
+            cJSON_AddNumberToObject(it,"type",list[i].addr_type);
+            cJSON_AddNumberToObject(it,"seen",(int)list[i].seen);
+            cJSON_AddItemToArray(arr,it);
+        }
+        char *out=cJSON_PrintUnformatted(arr);
+        httpd_resp_set_type(req,"application/json");
+        httpd_resp_set_hdr(req,"Content-Disposition","attachment; filename=ble_scan.json");
+        httpd_resp_sendstr(req,out);
+        free(out); cJSON_Delete(arr);
+    }
+    free(list);
+    return ESP_OK;
+}
+static esp_err_t ble_gatt_post(httpd_req_t *req){
+    char addr[24]=""; char at[8]="0";
+    if(!qget(req,"addr",addr,sizeof(addr))) return httpd_resp_send_err(req,400,"addr required");
+    qget(req,"addr_type",at,sizeof(at));
+    app_log("web: ble gatt browse %s type=%s", addr, at);
+    esp_err_t err = ble_gatt_browse(addr, (uint8_t)atoi(at));
+    if (err==ESP_ERR_INVALID_STATE) return httpd_resp_sendstr(req,"busy");
+    if (err!=ESP_OK) { app_log("web: ble gatt failed: %s", esp_err_to_name(err)); return httpd_resp_sendstr(req,"err"); }
+    return httpd_resp_sendstr(req,"started");
+}
+static esp_err_t ble_gatt_status_get(httpd_req_t *req){
+    cJSON *o=cJSON_CreateObject();
+    cJSON_AddBoolToObject(o,"busy", ble_gatt_is_busy());
+    cJSON_AddBoolToObject(o,"connected", ble_gatt_is_connected());
+    cJSON_AddStringToObject(o,"target", ble_gatt_target());
+    cJSON_AddStringToObject(o,"result", ble_gatt_result());
+    char *out=cJSON_PrintUnformatted(o);
+    httpd_resp_set_type(req,"application/json");
+    httpd_resp_sendstr(req,out); free(out); cJSON_Delete(o);
+    return ESP_OK;
+}
+static esp_err_t ble_gatt_disconnect_post(httpd_req_t *req){ ble_gatt_disconnect(); return httpd_resp_sendstr(req,"ok"); }
+static esp_err_t ble_spam_post(httpd_req_t *req){
+    char mode[8]="4"; char dur[8]="10";
+    qget(req,"mode",mode,sizeof(mode)); qget(req,"dur",dur,sizeof(dur));
+    int m=atoi(mode); int d=atoi(dur);
+    app_log("web: ble spam start mode=%d dur=%d", m, d);
+    esp_err_t err = ble_spam_start(m,d);
+    if (err!=ESP_OK) return httpd_resp_sendstr(req,"err");
+    return httpd_resp_sendstr(req,"ok");
+}
+static esp_err_t ble_spam_stop_post(httpd_req_t *req){ ble_spam_stop(); return httpd_resp_sendstr(req,"ok"); }
+static esp_err_t ble_spam_status_get(httpd_req_t *req){
+    cJSON *o=cJSON_CreateObject();
+    cJSON_AddBoolToObject(o,"running", ble_spam_is_running());
+    cJSON_AddNumberToObject(o,"sent", ble_spam_sent());
+    char *out=cJSON_PrintUnformatted(o);
+    httpd_resp_set_type(req,"application/json"); httpd_resp_sendstr(req,out); free(out); cJSON_Delete(o); return ESP_OK;
 }
 
 static esp_err_t log_get(httpd_req_t *req){
@@ -640,6 +750,17 @@ static httpd_uri_t routes[] = {
     { .uri="/api/ble_clear", .method=HTTP_POST, .handler=ble_clear_post },
     { .uri="/api/ble_clear", .method=HTTP_GET, .handler=ble_clear_post },
     { .uri="/api/ble_results", .method=HTTP_GET, .handler=ble_results_get },
+    { .uri="/api/ble_export", .method=HTTP_GET, .handler=ble_export_get },
+    { .uri="/api/ble_gatt", .method=HTTP_POST, .handler=ble_gatt_post },
+    { .uri="/api/ble_gatt", .method=HTTP_GET, .handler=ble_gatt_post },
+    { .uri="/api/ble_gatt_status", .method=HTTP_GET, .handler=ble_gatt_status_get },
+    { .uri="/api/ble_gatt_disconnect", .method=HTTP_POST, .handler=ble_gatt_disconnect_post },
+    { .uri="/api/ble_gatt_disconnect", .method=HTTP_GET, .handler=ble_gatt_disconnect_post },
+    { .uri="/api/ble_spam", .method=HTTP_POST, .handler=ble_spam_post },
+    { .uri="/api/ble_spam", .method=HTTP_GET, .handler=ble_spam_post },
+    { .uri="/api/ble_spam_stop", .method=HTTP_POST, .handler=ble_spam_stop_post },
+    { .uri="/api/ble_spam_stop", .method=HTTP_GET, .handler=ble_spam_stop_post },
+    { .uri="/api/ble_spam_status", .method=HTTP_GET, .handler=ble_spam_status_get },
     { .uri="/api/log", .method=HTTP_GET, .handler=log_get },
     { .uri="/api/storage", .method=HTTP_GET, .handler=storage_get },
     { .uri="/api/storage/clear", .method=HTTP_POST, .handler=storage_clear_post },

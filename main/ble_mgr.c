@@ -382,7 +382,7 @@ static void spam_task(void *arg)
     /* ensure we have a usable random address for advertising */
     uint8_t rnd[6]; make_random_addr(rnd);
     int rc = ble_hs_id_set_rnd(rnd);
-    if (rc != 0) app_log("ble: spam initial set_rnd rc=%d", rc);
+    if (rc != 0) { app_log("ble: spam initial set_rnd rc=%d", rc); snprintf(s_spam_last_err,sizeof(s_spam_last_err),"set_rnd rc=%d",rc); s_spam_last_rc=rc; }
 
     while (s_spam_running && esp_timer_get_time() < end_us) {
         uint8_t buf[31]; size_t len=0;
@@ -412,6 +412,16 @@ static void spam_task(void *arg)
     app_log("ble: spam stopped sent=%d", s_spam_sent);
     s_spam_task = NULL;
     vTaskDelete(NULL);
+}
+
+static bool ble_wait_synced(int timeout_ms)
+{
+    int waited = 0;
+    while (!s_host_synced && waited < timeout_ms) {
+        vTaskDelay(pdMS_TO_TICKS(50));
+        waited += 50;
+    }
+    return s_host_synced;
 }
 
 esp_err_t ble_spam_start(int mode, int duration_sec)
